@@ -1,0 +1,8 @@
+{
+  "name": "SIGNAL // ZERO",
+  "description": "A retro CRT deep-sea sonar and radar defense game.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

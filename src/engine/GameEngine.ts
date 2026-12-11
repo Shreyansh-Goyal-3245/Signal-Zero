@@ -1,0 +1,1557 @@
+import { SoundEngine } from '../audio/SoundEngine';
+import { BOSS_BLUEPRINTS } from '../data/bosses';
+import {
+  CYAN_PULSE,
+  ENTITY_BLUEPRINTS,
+  HOSTILE_CRIMSON,
+  PHOSPHOR_GREEN,
+  UNKNOWN_COLOR,
+} from '../data/entities';
+import { SHIFTS } from '../data/shifts';
+import {
+  computeStationStats,
+  DEFAULT_UPGRADES,
+  getNextUpgradeCost,
+} from '../data/upgrades';
+import { DEFAULT_MODIFIERS, scenarioToShiftDefinition } from '../ui/ScenarioManager';
+import type {
+  AbilityMode,
+  AcousticLure,
+  BodyDataState,
+  BossEntity,
+  CareerSaveData,
+  CursorTelemetry,
+  CustomScenarioConfig,
+  CutsceneId,
+  EndRunSnapshot,
+  EntityArchetype,
+  EnvironmentalModifiers,
+  FloatingCallout,
+  GamePhase,
+  HUDStateSnapshot,
+  InterceptorDrone,
+  LogEntry,
+  PooledParticle,
+  RadarBlip,
+  ShiftDefinition,
+  SonarWave,
+  UpgradeId,
+  UpgradeLevels,
+} from '../types/game';
+import { InputHandler } from './InputHandler';
+import {
+  ABILITY_COOLDOWNS,
+  ABILITY_COSTS,
+  applySonarPing,
+  cartesianToBearingDeg,
+  createBlip,
+  createBossEntity,
+  didSweepCrossAngle,
+  disruptBossWithLure,
+  disruptBossWithPing,
+  evaluateBlastHits,
+  evaluateBossBlastHit,
+  normalizeDeg,
+  RADAR_MAX_KM,
+  SONAR_PING_RADIUS,
+  stepBlipMotion,
+  stepBossEntity,
+} from './radarMath';
+import { RadarRenderer } from './RadarRenderer';
+
+const STORAGE_KEY = 'signal_zero_career_v1';
+const PARTICLE_POOL_SIZE = 200;
+const MAX_LOGS = 45;
+
+export class GameEngine {
+  private canvas: HTMLCanvasElement;
+  private renderer: RadarRenderer;
+  private sound: SoundEngine;
+  private input: InputHandler;
+  private resizeObserver: ResizeObserver;
+  private onSnapshot: (snap: HUDStateSnapshot) => void;
+
+  private rafId: number | null = null;
+  private lastTimestamp = 0;
+  private lastRenderTimestamp = 0;
+  private uiEmitTimer = 0;
+
+  // Game progression & career state
+  private phase: GamePhase = 'TITLE';
+  private currentShiftIndex = 0;
+  private highestShiftReached = 0;
+  private salvageCredits = 0;
+  private upgrades: UpgradeLevels = { ...DEFAULT_UPGRADES };
+  private totalKills = 0;
+  private totalFriendliesSpared = 0;
+  private hasSavedCareer = false;
+  private customShiftOverride: ShiftDefinition | null = null;
+
+  // Shift-local state
+  private hull = 100;
+  private hullGhost = 100;
+  private energy = 100;
+  private shiftTimeRemaining = 75;
+  private shiftElapsed = 0;
+  private spawnTimer = 0;
+  private thermoclineTimer = 11;
+  private triggeredScripted = new Set<number>();
+  private bossSpawned = false;
+  private isBossOvertime = false;
+  private shiftSalvageEarned = 0;
+  private shiftKills = 0;
+  private endSnapshot: EndRunSnapshot | null = null;
+  private defeatBeatTimer = 0;
+  private activeCutscene: CutsceneId | null = null;
+  private tutorialOpen = false;
+  private seenPrologue = false;
+
+  // Simulation entities
+  private nextId = 1;
+  private sweepDeg = 0;
+  private blips: RadarBlip[] = [];
+  private boss: BossEntity | null = null;
+  private sonarWaves: SonarWave[] = [];
+  private drones: InterceptorDrone[] = [];
+  private lures: AcousticLure[] = [];
+  private callouts: FloatingCallout[] = [];
+  private particles: PooledParticle[] = [];
+  private particleCursor = 0;
+  private logs: LogEntry[] = [];
+
+  // Ability & feel state
+  private activeAbility: AbilityMode = 'PING';
+  private cooldowns = { PING: 0, INTERCEPTOR: 0, LURE: 0 };
+  private hitstopTimer = 0;
+  private shakeTrauma = 0;
+  private hullFlashAlpha = 0;
+  private trailSampleTimer = 0;
+  private lowEnergyWarned = false;
+
+  private cursor: CursorTelemetry = {
+    active: false,
+    x: 0,
+    y: -0.45,
+    bearingDeg: 0,
+    rangeKm: 2.25,
+  };
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    container: HTMLElement,
+    onSnapshot: (snap: HUDStateSnapshot) => void
+  ) {
+    this.canvas = canvas;
+    this.onSnapshot = onSnapshot;
+    this.renderer = new RadarRenderer(canvas);
+    this.sound = new SoundEngine(false);
+
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      this.particles.push({
+        active: false,
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        life: 0,
+        maxLife: 1,
+        size: 2,
+        color: PHOSPHOR_GREEN,
+      });
+    }
+
+    this.loadCareer();
+    this.seedIdleDemoBlips();
+
+    this.input = new InputHandler(canvas, {
+      getPhase: () => this.phase,
+      getMetrics: () => this.renderer.getMetrics(),
+      onCursorMove: (telemetry) => {
+        this.cursor = telemetry;
+      },
+      onPrimaryRadarAction: (x, y) => {
+        if (this.activeAbility === 'PING') {
+          this.triggerSonarPing(x, y);
+        } else if (this.activeAbility === 'INTERCEPTOR') {
+          this.launchInterceptor(x, y);
+        } else {
+          this.deployAcousticLure(x, y);
+        }
+      },
+      onFireInterceptor: (x, y) => this.launchInterceptor(x, y),
+      onDeployLure: (x, y) => this.deployAcousticLure(x, y),
+      onSelectAbility: (mode) => this.setAbilityMode(mode),
+      onTogglePause: () => {
+        if (this.activeCutscene !== null || this.tutorialOpen) return;
+        this.togglePause();
+      },
+      onToggleMute: () => this.toggleMute(),
+      onStartOrConfirm: () => {
+        if (this.activeCutscene !== null || this.tutorialOpen) return;
+        if (this.phase === 'TITLE') {
+          this.startFromTitle();
+        } else if (this.phase === 'BRIEFING') {
+          this.beginShift();
+        }
+      },
+    });
+
+    this.resizeObserver = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect;
+        if (width > 0 && height > 0) {
+          this.renderer.resize(width, height);
+        }
+      }
+    });
+    this.resizeObserver.observe(container);
+
+    if (typeof window !== 'undefined' && window.location.search.includes('autostart=1')) {
+      this.beginShift(false);
+    } else {
+      this.setPhase('TITLE');
+    }
+
+    this.startLoop();
+  }
+
+  public dispose(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    this.sound.stopAmbient();
+    this.input.dispose();
+    this.resizeObserver.disconnect();
+  }
+
+  public startFromTitle(): void {
+    this.sound.unlock();
+    this.sound.playUiClick(1.1);
+    this.customShiftOverride = null;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    if (this.currentShiftIndex === 0 && !this.seenPrologue) {
+      this.seenPrologue = true;
+      this.activeCutscene = 'prologue';
+      this.setPhase('BRIEFING');
+      this.emitSnapshot();
+      return;
+    }
+    this.setPhase('BRIEFING');
+    this.emitSnapshot();
+  }
+
+  public dismissCutscene(skipped: boolean): void {
+    const current = this.activeCutscene;
+    this.activeCutscene = null;
+    this.sound.playUiClick(skipped ? 0.9 : 1.15);
+
+    if (current === 'prologue') {
+      // Offer skippable tutorial guide right after opening prologue
+      this.tutorialOpen = true;
+    } else if (current === 'boss_siren' || current === 'boss_dredger') {
+      this.sound.startAmbient();
+    }
+    this.emitSnapshot();
+  }
+
+  public setTutorialOpen(open: boolean): void {
+    this.tutorialOpen = open;
+    this.sound.playUiClick(open ? 1.05 : 1.15);
+    if (this.phase === 'PLAYING') {
+      if (open) {
+        this.sound.stopAmbient();
+        this.input.clearHeld();
+      } else {
+        this.sound.startAmbient();
+      }
+    }
+    this.emitSnapshot();
+  }
+
+  public playCutsceneTick(): void {
+    this.sound.playUiClick(1.6);
+  }
+
+  public startCustomScenario(config: CustomScenarioConfig): void {
+    this.sound.unlock();
+    this.sound.playUiClick(1.25);
+    this.customShiftOverride = scenarioToShiftDefinition(config);
+    this.activeCutscene = null;
+    this.tutorialOpen = false;
+    const stats = computeStationStats(this.upgrades);
+    this.hull = stats.maxHull;
+    this.hullGhost = stats.maxHull;
+    this.beginShift();
+  }
+
+  public beginShift(userGesture = true): void {
+    if (userGesture) {
+      this.sound.unlock();
+    }
+    this.sound.playUiClick(1.2);
+    this.activeCutscene = null;
+    this.tutorialOpen = false;
+    if (document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+
+    const shift = this.getActiveShift();
+    const stats = computeStationStats(this.upgrades);
+
+    this.hull = Math.min(stats.maxHull, Math.max(1, this.hull));
+    this.hullGhost = this.hull;
+    this.energy = stats.maxEnergy;
+    this.shiftTimeRemaining = shift.durationSec;
+    this.shiftElapsed = 0;
+    this.spawnTimer = 2.4;
+    this.thermoclineTimer = 10;
+    this.triggeredScripted.clear();
+    this.bossSpawned = false;
+    this.isBossOvertime = false;
+    this.boss = null;
+    this.shiftSalvageEarned = 0;
+    this.shiftKills = 0;
+    this.endSnapshot = null;
+    this.defeatBeatTimer = 0;
+    this.cooldowns = { PING: 0, INTERCEPTOR: 0, LURE: 0 };
+    this.blips = [];
+    this.sonarWaves = [];
+    this.drones = [];
+    this.lures = [];
+    this.callouts = [];
+    this.clearParticles();
+    this.logs = [];
+    this.input.clearHeld();
+
+    const prefix = shift.isCustom
+      ? `CUSTOM WATCH // ${shift.codeName}`
+      : `NIGHT ${String(shift.shiftNumber).padStart(2, '0')} // ${shift.codeName}`;
+    this.pushLog(`${prefix} — WATCH ACTIVE`, 'info');
+    if (shift.bossEncounter) {
+      const bp = BOSS_BLUEPRINTS[shift.bossEncounter.bossId];
+      this.pushLog(
+        `HYDROPHONE ALERT: ${bp.name} EXPECTED AT T+${shift.bossEncounter.spawnTimeSec}S`,
+        'warn'
+      );
+    }
+
+    this.setPhase('PLAYING');
+    this.sound.startAmbient();
+    this.canvas.focus?.();
+    this.emitSnapshot();
+  }
+
+  public togglePause(): void {
+    if (this.phase === 'PLAYING') {
+      this.sound.stopAmbient();
+      this.sound.playUiClick(0.85);
+      this.input.clearHeld();
+      this.setPhase('PAUSED');
+      this.emitSnapshot();
+    } else if (this.phase === 'PAUSED') {
+      this.sound.unlock();
+      this.sound.playUiClick(1.1);
+      this.sound.startAmbient();
+      this.input.clearHeld();
+      this.setPhase('PLAYING');
+      this.emitSnapshot();
+    }
+  }
+
+  public restartCurrentShift(): void {
+    const stats = computeStationStats(this.upgrades);
+    this.hull = stats.maxHull;
+    this.beginShift();
+  }
+
+  public returnToTitle(): void {
+    this.sound.stopAmbient();
+    this.sound.playUiClick(0.85);
+    this.customShiftOverride = null;
+    this.boss = null;
+    this.seedIdleDemoBlips();
+    this.setPhase('TITLE');
+    this.emitSnapshot();
+  }
+
+  public setAbilityMode(mode: AbilityMode): void {
+    if (this.activeAbility === mode) return;
+    this.activeAbility = mode;
+    this.sound.playUiClick(1.0);
+    this.emitSnapshot();
+  }
+
+  public toggleMute(): void {
+    this.sound.unlock();
+    this.sound.toggleMute();
+    this.saveCareer();
+    this.emitSnapshot();
+  }
+
+  public buyUpgrade(id: UpgradeId): boolean {
+    if (this.phase !== 'UPGRADE') return false;
+    const currentTier = this.upgrades[id];
+    const cost = getNextUpgradeCost(id, currentTier);
+    if (cost === null || this.salvageCredits < cost) return false;
+
+    this.salvageCredits -= cost;
+    this.upgrades = {
+      ...this.upgrades,
+      [id]: currentTier + 1,
+    };
+
+    const stats = computeStationStats(this.upgrades);
+    if (id === 'hull_reinforcement') {
+      this.hull = Math.min(stats.maxHull, this.hull + 30);
+      this.hullGhost = this.hull;
+    }
+
+    this.sound.playUiClick(1.3);
+    this.saveCareer();
+    this.emitSnapshot();
+    return true;
+  }
+
+  public proceedToNextShift(): void {
+    if (this.currentShiftIndex < SHIFTS.length - 1) {
+      this.currentShiftIndex += 1;
+      this.highestShiftReached = Math.max(this.highestShiftReached, this.currentShiftIndex);
+      this.saveCareer();
+      this.setPhase('BRIEFING');
+      this.emitSnapshot();
+    }
+  }
+
+  public playAgainFromEnd(): void {
+    if (this.customShiftOverride) {
+      const stats = computeStationStats(this.upgrades);
+      this.hull = stats.maxHull;
+      this.beginShift();
+      return;
+    }
+    this.resetCareer(false);
+    this.beginShift();
+  }
+
+  public resetCareer(goToTitle = true): void {
+    this.currentShiftIndex = 0;
+    this.highestShiftReached = 0;
+    this.salvageCredits = 0;
+    this.upgrades = { ...DEFAULT_UPGRADES };
+    this.hull = 100;
+    this.hullGhost = 100;
+    this.totalKills = 0;
+    this.totalFriendliesSpared = 0;
+    this.hasSavedCareer = false;
+    this.customShiftOverride = null;
+    this.boss = null;
+    this.endSnapshot = null;
+
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {
+      // Ignore storage failures
+    }
+
+    this.sound.stopAmbient();
+    if (goToTitle) {
+      this.seedIdleDemoBlips();
+      this.setPhase('TITLE');
+    }
+    this.emitSnapshot();
+  }
+
+  public triggerSonarPing(x: number, y: number): boolean {
+    if (this.phase !== 'PLAYING') return false;
+    const cost = ABILITY_COSTS.PING;
+    if (this.cooldowns.PING > 0 || this.energy < cost) {
+      this.sound.playUiClick(0.6);
+      return false;
+    }
+
+    this.sound.unlock();
+    this.energy -= cost;
+    this.cooldowns.PING = ABILITY_COOLDOWNS.PING;
+    this.sound.playSonarPing();
+
+    this.sonarWaves.push({
+      id: this.nextId++,
+      x,
+      y,
+      radius: 0.02,
+      maxRadius: SONAR_PING_RADIUS,
+      alpha: 1.0,
+      color: CYAN_PULSE,
+    });
+
+    const result = applySonarPing(this.blips, x, y, SONAR_PING_RADIUS);
+    for (const id of result.identifiedIds) {
+      const blip = this.blips.find((b) => b.id === id);
+      if (!blip) continue;
+      const bp = ENTITY_BLUEPRINTS[blip.archetype];
+      const brg = Math.round(cartesianToBearingDeg(blip.x, blip.y))
+        .toString()
+        .padStart(3, '0');
+      this.addCallout(blip.x, blip.y, `${bp.classification}: ${bp.label}`, bp.color);
+      this.pushLog(
+        `SCAN CONFIRMED: ${bp.label} AT ${brg}° (${(Math.hypot(blip.x, blip.y) * RADAR_MAX_KM).toFixed(1)} KM)`,
+        bp.classification === 'HOSTILE'
+          ? 'danger'
+          : bp.classification === 'FRIENDLY'
+          ? 'success'
+          : 'warn'
+      );
+    }
+
+    // Boss tactical counter-measure: Sonar Ping shatters Acoustic/Cavitation Shields
+    let bossAffected = false;
+    if (this.boss && !this.boss.dying) {
+      const bossRes = disruptBossWithPing(this.boss, x, y, SONAR_PING_RADIUS);
+      if (bossRes.illuminated) {
+        bossAffected = true;
+      }
+      if (bossRes.shieldBroken) {
+        this.sound.playDetonation(false);
+        this.addShake(0.32);
+        this.spawnBurst(this.boss.x, this.boss.y, 16, CYAN_PULSE);
+        this.addCallout(this.boss.x, this.boss.y, 'SHIELD SHATTERED!', CYAN_PULSE);
+        this.pushLog(
+          `COUNTER-MEASURE SUCCESS: ${this.boss.name} SHIELD SHATTERED BY SONAR PING`,
+          'success'
+        );
+      }
+    }
+
+    if (result.identifiedIds.length === 0 && result.revealedCount === 0 && !bossAffected) {
+      const brg = Math.round(cartesianToBearingDeg(x, y)).toString().padStart(3, '0');
+      this.pushLog(`SONAR PING AT ${brg}° — CLEAR`, 'info');
+    }
+
+    this.emitSnapshot();
+    return true;
+  }
+
+  public launchInterceptor(x: number, y: number): boolean {
+    if (this.phase !== 'PLAYING') return false;
+    const cost = ABILITY_COSTS.INTERCEPTOR;
+    if (this.cooldowns.INTERCEPTOR > 0 || this.energy < cost) {
+      this.sound.playUiClick(0.6);
+      return false;
+    }
+
+    this.sound.unlock();
+    this.energy -= cost;
+    this.cooldowns.INTERCEPTOR = ABILITY_COOLDOWNS.INTERCEPTOR;
+    const stats = computeStationStats(this.upgrades);
+
+    this.drones.push({
+      id: this.nextId++,
+      x: 0,
+      y: 0,
+      startX: 0,
+      startY: 0,
+      targetX: x,
+      targetY: y,
+      speed: stats.droneSpeed,
+      blastRadius: stats.blastRadius,
+      damage: stats.interceptorDamage,
+      trail: [],
+    });
+
+    this.sound.playInterceptorLaunch();
+    const brg = Math.round(cartesianToBearingDeg(x, y)).toString().padStart(3, '0');
+    this.pushLog(`INTERCEPTOR LAUNCHED -> BEARING ${brg}°`, 'info');
+    this.emitSnapshot();
+    return true;
+  }
+
+  public deployAcousticLure(x: number, y: number): boolean {
+    if (this.phase !== 'PLAYING') return false;
+    const cost = ABILITY_COSTS.LURE;
+    if (this.cooldowns.LURE > 0 || this.energy < cost) {
+      this.sound.playUiClick(0.6);
+      return false;
+    }
+
+    this.sound.unlock();
+    this.energy -= cost;
+    this.cooldowns.LURE = ABILITY_COOLDOWNS.LURE;
+
+    this.lures.push({
+      id: this.nextId++,
+      x,
+      y,
+      ttl: 7.0,
+      maxTtl: 7.0,
+      attractRadius: 0.45,
+      pulsePhase: 0,
+    });
+
+    this.sound.playLureDeploy();
+    this.addCallout(x, y, 'ACOUSTIC LURE ACTIVE', CYAN_PULSE);
+    const brg = Math.round(cartesianToBearingDeg(x, y)).toString().padStart(3, '0');
+    this.pushLog(`ACOUSTIC LURE DEPLOYED AT ${brg}° (7.0S)`, 'info');
+
+    // Boss tactical counter-measure: Lure disrupts orbit and overloads shields
+    if (this.boss && !this.boss.dying) {
+      const lureRes = disruptBossWithLure(this.boss, x, y, 0.45);
+      if (lureRes.shieldBroken) {
+        this.sound.playDetonation(false);
+        this.spawnBurst(this.boss.x, this.boss.y, 16, CYAN_PULSE);
+        this.addCallout(this.boss.x, this.boss.y, 'DEFLECTOR OVERLOADED!', CYAN_PULSE);
+        this.pushLog(
+          `COUNTER-MEASURE: ACOUSTIC LURE OVERLOADED ${this.boss.name} SHIELD`,
+          'success'
+        );
+      } else if (lureRes.diverted) {
+        this.addCallout(this.boss.x, this.boss.y, 'BOSS DIVERTED', PHOSPHOR_GREEN);
+      }
+    }
+
+    this.emitSnapshot();
+    return true;
+  }
+
+  private getActiveShift(): ShiftDefinition {
+    if (this.customShiftOverride) return this.customShiftOverride;
+    return SHIFTS[this.currentShiftIndex] ?? SHIFTS[0];
+  }
+
+  private getActiveModifiers(): EnvironmentalModifiers {
+    return this.getActiveShift().modifiers ?? DEFAULT_MODIFIERS;
+  }
+
+  private startLoop(): void {
+    const tick = (now: number) => {
+      if (this.lastTimestamp === 0) {
+        this.lastTimestamp = now;
+      }
+      const rawDt = (now - this.lastTimestamp) / 1000;
+      this.lastTimestamp = now;
+      const dt = Math.min(Math.max(rawDt, 0), 0.05);
+
+      this.update(dt);
+      const modalCoversRadar =
+        this.activeCutscene !== null ||
+        this.tutorialOpen ||
+        this.phase === 'PAUSED' ||
+        this.phase === 'UPGRADE' ||
+        this.phase === 'VICTORY' ||
+        this.phase === 'GAME_OVER';
+      const isWebdriver =
+        typeof navigator !== 'undefined' && navigator.webdriver;
+      const shouldRender =
+        !modalCoversRadar &&
+        (typeof document === 'undefined' || !document.hidden) &&
+        (!isWebdriver || now - this.lastRenderTimestamp >= 50);
+
+      if (shouldRender) {
+        this.lastRenderTimestamp = now;
+        this.render();
+      }
+
+      this.rafId = requestAnimationFrame(tick);
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  private update(dt: number): void {
+    const stats = computeStationStats(this.upgrades);
+    const mods = this.getActiveModifiers();
+
+    if (this.shakeTrauma > 0) {
+      this.shakeTrauma = Math.max(0, this.shakeTrauma - dt * 1.9);
+    }
+    if (this.hullFlashAlpha > 0) {
+      this.hullFlashAlpha = Math.max(0, this.hullFlashAlpha - dt * 2.2);
+    }
+    if (this.hullGhost > this.hull) {
+      this.hullGhost = Math.max(this.hull, this.hullGhost - dt * 18);
+    } else {
+      this.hullGhost = this.hull;
+    }
+
+    this.updateParticles(dt);
+    this.updateCallouts(dt);
+
+    if (this.phase === 'TITLE' || this.phase === 'BRIEFING' || this.phase === 'UPGRADE') {
+      this.sweepDeg = normalizeDeg(this.sweepDeg + 55 * dt);
+      for (const blip of this.blips) {
+        blip.age += dt;
+        blip.timeSinceRevealed += dt;
+        const brg = cartesianToBearingDeg(blip.x, blip.y);
+        if (didSweepCrossAngle(this.sweepDeg - 55 * dt, 55 * dt, brg)) {
+          blip.alpha = 1.0;
+          blip.timeSinceRevealed = 0;
+        } else {
+          blip.alpha = Math.max(0.08, 1 - blip.timeSinceRevealed / 3.5);
+        }
+      }
+      return;
+    }
+
+    if (this.phase !== 'PLAYING' || this.activeCutscene !== null || this.tutorialOpen) {
+      return;
+    }
+
+    if (this.defeatBeatTimer > 0) {
+      this.defeatBeatTimer -= dt;
+      if (this.defeatBeatTimer <= 0) {
+        this.finishGameOver();
+      }
+      return;
+    }
+
+    if (this.hitstopTimer > 0) {
+      this.hitstopTimer = Math.max(0, this.hitstopTimer - dt);
+      return;
+    }
+
+    // 1. Shift timer & energy regeneration (with environmental modifier)
+    this.shiftElapsed += dt;
+    this.shiftTimeRemaining = Math.max(0, this.shiftTimeRemaining - dt);
+    const regenRate = stats.energyRegenPerSec * mods.energyRegenMultiplier;
+    this.energy = Math.min(stats.maxEnergy, this.energy + regenRate * dt);
+
+    if (this.energy < stats.maxEnergy * 0.15) {
+      if (!this.lowEnergyWarned) {
+        this.lowEnergyWarned = true;
+        this.sound.playAlarm(false);
+        this.pushLog('WARNING: REACTOR ENERGY CRITICAL (<15%)', 'warn');
+      }
+    } else if (this.energy > stats.maxEnergy * 0.25) {
+      this.lowEnergyWarned = false;
+    }
+
+    this.cooldowns.PING = Math.max(0, this.cooldowns.PING - dt);
+    this.cooldowns.INTERCEPTOR = Math.max(0, this.cooldowns.INTERCEPTOR - dt);
+    this.cooldowns.LURE = Math.max(0, this.cooldowns.LURE - dt);
+
+    // 2. Sweep rotation & illumination
+    const prevSweep = this.sweepDeg;
+    const sweepDelta = stats.sweepSpeedDegPerSec * mods.sweepSpeedMultiplier * dt;
+    this.sweepDeg = normalizeDeg(prevSweep + sweepDelta);
+
+    if (didSweepCrossAngle(prevSweep, sweepDelta, 0)) {
+      this.sound.playSweepTick();
+    }
+
+    for (const blip of this.blips) {
+      if (blip.dying) continue;
+      const brg = cartesianToBearingDeg(blip.x, blip.y);
+      if (didSweepCrossAngle(prevSweep, sweepDelta, brg)) {
+        const wasDim = blip.alpha < 0.35;
+        blip.alpha = 1.0;
+        blip.timeSinceRevealed = 0;
+        if (wasDim) {
+          this.sound.playBlipDetected(
+            blip.identified && ENTITY_BLUEPRINTS[blip.archetype].classification === 'HOSTILE'
+          );
+          if (!blip.identified && Math.hypot(blip.x, blip.y) > 0.72) {
+            this.pushLog(
+              `ANOMALY DETECTED AT ${Math.round(brg).toString().padStart(3, '0')}°`,
+              'warn'
+            );
+          }
+        }
+      }
+    }
+
+    if (this.boss && !this.boss.dying) {
+      const bossBrg = cartesianToBearingDeg(this.boss.x, this.boss.y);
+      if (didSweepCrossAngle(prevSweep, sweepDelta, bossBrg)) {
+        const wasDim = this.boss.alpha < 0.45;
+        this.boss.alpha = 1.0;
+        this.boss.timeSinceRevealed = 0;
+        if (wasDim) {
+          this.sound.playBlipDetected(true);
+        }
+      }
+    }
+
+    // 3. Wave & Boss spawning
+    this.updateSpawning(dt);
+
+    // Environmental modifier: Thermocline echo interference spawns occasional ghost decoys
+    if (mods.thermoclineInterference && !this.isBossOvertime) {
+      this.thermoclineTimer -= dt;
+      if (this.thermoclineTimer <= 0) {
+        this.thermoclineTimer = 11 + Math.random() * 5;
+        this.spawnBlip('DECOY', Math.random() * 360);
+      }
+    }
+
+    // 4. Sonar waves
+    for (let i = this.sonarWaves.length - 1; i >= 0; i--) {
+      const wave = this.sonarWaves[i];
+      wave.radius += dt * 0.68;
+      wave.alpha = Math.max(0, 1 - wave.radius / wave.maxRadius);
+      if (wave.radius >= wave.maxRadius) {
+        this.sonarWaves.splice(i, 1);
+      }
+    }
+
+    // 5. Acoustic lures
+    for (let i = this.lures.length - 1; i >= 0; i--) {
+      const lure = this.lures[i];
+      lure.ttl -= dt;
+      lure.pulsePhase += dt * 1.4;
+      if (lure.ttl <= 0) {
+        this.lures.splice(i, 1);
+      }
+    }
+
+    // 6. Interceptor drones
+    this.updateDrones(dt);
+
+    // 7. Blips movement, trails, & impact
+    this.trailSampleTimer += dt;
+    const sampleTrail = this.trailSampleTimer >= 0.22;
+    if (sampleTrail) {
+      this.trailSampleTimer = 0;
+    }
+
+    const shiftSpeedScale =
+      (1 + (this.customShiftOverride ? 0.12 : this.currentShiftIndex * 0.055)) *
+      mods.enemySpeedMultiplier;
+
+    for (let i = this.blips.length - 1; i >= 0; i--) {
+      const blip = this.blips[i];
+      if (sampleTrail && !blip.dying) {
+        blip.trail.push({ x: blip.x, y: blip.y, alpha: blip.alpha });
+        if (blip.trail.length > 7) {
+          blip.trail.shift();
+        }
+      }
+
+      const step = stepBlipMotion(blip, dt, this.lures, shiftSpeedScale);
+
+      if (blip.telegraphTimer > 0 && !blip.telegraphPlayed && !blip.dying) {
+        blip.telegraphPlayed = true;
+        this.sound.playAlarm(false);
+      }
+
+      if (step.friendlyEscaped) {
+        this.salvageCredits += step.spareBonus;
+        this.shiftSalvageEarned += step.spareBonus;
+        this.totalFriendliesSpared += 1;
+        this.addCallout(blip.x, blip.y, `+${step.spareBonus} ESCORT`, PHOSPHOR_GREEN);
+        this.pushLog(`FRIENDLY TRANSIT COMPLETE: +${step.spareBonus} SALVAGE`, 'success');
+        this.blips.splice(i, 1);
+        continue;
+      }
+
+      if (step.vanishedHarmlessly) {
+        if (blip.archetype === 'DECOY' && !blip.dying) {
+          this.addCallout(blip.x, blip.y, 'ECHO DISSIPATED', '#93a39b');
+          this.pushLog('THERMOCLINE DECOY DISSIPATED AT INNER RING', 'info');
+        }
+        this.blips.splice(i, 1);
+        continue;
+      }
+
+      if (step.reachedStation) {
+        this.blips.splice(i, 1);
+        this.applyHullDamage(step.hullDamage, ENTITY_BLUEPRINTS[blip.archetype].label);
+        if (this.defeatBeatTimer > 0) {
+          return;
+        }
+      }
+    }
+
+    // 8. Active Boss Encounter step
+    if (this.boss) {
+      if (sampleTrail && !this.boss.dying) {
+        this.boss.trail.push({ x: this.boss.x, y: this.boss.y, alpha: this.boss.alpha });
+        if (this.boss.trail.length > 10) {
+          this.boss.trail.shift();
+        }
+      }
+
+      const bossStep = stepBossEntity(
+        this.boss,
+        dt,
+        this.lures,
+        mods.enemySpeedMultiplier
+      );
+
+      if (bossStep.startedTelegraph) {
+        this.sound.playAlarm(false);
+        const actionLabel =
+          bossStep.startedTelegraph === 'DECOY_BURST'
+            ? 'DECOY BURST IMMINENT'
+            : bossStep.startedTelegraph === 'SONAR_SCRAMBLE'
+            ? 'SONAR SCRAMBLE PULSE'
+            : bossStep.startedTelegraph === 'RADIAL_CHARGE'
+            ? 'DREADNOUGHT CHARGE IMMINENT'
+            : 'MINION SURGE TELEGRAPHED';
+        this.addCallout(this.boss.x, this.boss.y, actionLabel, UNKNOWN_COLOR);
+        this.pushLog(`BOSS TELEGRAPH: ${this.boss.name} — ${actionLabel}`, 'warn');
+      }
+
+      if (bossStep.triggeredAction) {
+        this.executeBossSpecialAction(bossStep.triggeredAction);
+      }
+
+      if (bossStep.reachedStation) {
+        this.applyHullDamage(bossStep.hullDamage, this.boss.name);
+        if (this.defeatBeatTimer > 0) {
+          return;
+        }
+      }
+
+      if (bossStep.finishedDying) {
+        this.boss = null;
+        this.isBossOvertime = false;
+      }
+    }
+
+    // 9. Check shift completion (hold in Boss Overtime if Boss is still alive!)
+    if (this.shiftTimeRemaining <= 0) {
+      if (this.boss && !this.boss.dying) {
+        if (!this.isBossOvertime) {
+          this.isBossOvertime = true;
+          this.sound.playAlarm(true);
+          this.pushLog(
+            `WATCH TIMER EXPIRED — OVERTIME: NEUTRALIZE ${this.boss.name}`,
+            'danger'
+          );
+        }
+      } else {
+        this.completeShift();
+        return;
+      }
+    }
+
+    this.uiEmitTimer += dt;
+    if (this.uiEmitTimer >= 0.5) {
+      this.uiEmitTimer = 0;
+      this.emitSnapshot();
+    }
+  }
+
+  private executeBossSpecialAction(
+    action: 'DECOY_BURST' | 'SONAR_SCRAMBLE' | 'MINION_SURGE' | 'RADIAL_CHARGE'
+  ): void {
+    if (!this.boss) return;
+    const bossBrg = cartesianToBearingDeg(this.boss.x, this.boss.y);
+
+    if (action === 'DECOY_BURST') {
+      this.spawnBlip('DECOY', normalizeDeg(bossBrg - 28));
+      this.spawnBlip('DECOY', normalizeDeg(bossBrg + 28));
+      this.spawnBlip('STALKER', normalizeDeg(bossBrg + 5));
+      this.sound.playLureDeploy();
+      this.pushLog(`${this.boss.name} RELEASED ECHO DECOY CLUSTER`, 'warn');
+    } else if (action === 'MINION_SURGE') {
+      const count = this.boss.phase >= 2 ? 2 : 1;
+      for (let i = 0; i < count; i++) {
+        this.spawnBlip('STALKER', normalizeDeg(bossBrg + (i === 0 ? -22 : 22)));
+      }
+      this.sound.playBlipDetected(true);
+      this.pushLog(`${this.boss.name} DISPATCHED ${count} STALKER ESCORT(S)`, 'danger');
+    } else if (action === 'SONAR_SCRAMBLE') {
+      this.sonarWaves.push({
+        id: this.nextId++,
+        x: this.boss.x,
+        y: this.boss.y,
+        radius: 0.04,
+        maxRadius: 0.55,
+        alpha: 1,
+        color: HOSTILE_CRIMSON,
+      });
+      for (const b of this.blips) {
+        b.alpha = 0.08;
+        b.timeSinceRevealed = 3.5;
+      }
+      this.sound.playAlarm(false);
+      this.pushLog(`${this.boss.name} EMITTED ACOUSTIC SCRAMBLE PULSE`, 'danger');
+    } else if (action === 'RADIAL_CHARGE') {
+      this.sound.playInterceptorLaunch();
+      this.addCallout(this.boss.x, this.boss.y, 'RAMMING SURGE!', HOSTILE_CRIMSON);
+      this.pushLog(`${this.boss.name} INITIATED RADIAL CHARGE`, 'danger');
+    }
+  }
+
+  private updateSpawning(dt: number): void {
+    const shift = this.getActiveShift();
+
+    // Scripted waves
+    shift.scriptedEvents.forEach((ev, idx) => {
+      if (!this.triggeredScripted.has(idx) && this.shiftElapsed >= ev.timeSec) {
+        this.triggeredScripted.add(idx);
+        const baseBearing = ev.bearingDeg ?? Math.random() * 360;
+        for (let c = 0; c < ev.count; c++) {
+          const jitter = c === 0 ? 0 : (c - 0.5) * 26;
+          this.spawnBlip(ev.archetype, normalizeDeg(baseBearing + jitter));
+        }
+      }
+    });
+
+    // Scripted Boss Encounter
+    if (
+      shift.bossEncounter &&
+      !this.bossSpawned &&
+      this.shiftElapsed >= shift.bossEncounter.spawnTimeSec
+    ) {
+      this.bossSpawned = true;
+      const brg = shift.bossEncounter.bearingDeg ?? Math.random() * 360;
+      this.boss = createBossEntity(this.nextId++, shift.bossEncounter.bossId, brg);
+      this.sound.playAlarm(true);
+      this.addShake(0.35);
+      this.addCallout(this.boss.x, this.boss.y, `BOSS: ${this.boss.name}`, HOSTILE_CRIMSON);
+      this.pushLog(
+        `CRITICAL CONTACT: ${this.boss.name} (${this.boss.title}) DETECTED AT ${Math.round(brg)
+          .toString()
+          .padStart(3, '0')}°`,
+        'danger'
+      );
+      if (!shift.isCustom) {
+        this.sound.stopAmbient();
+        this.input.clearHeld();
+        this.activeCutscene =
+          shift.bossEncounter.bossId === 'SIREN_MATRIARCH'
+            ? 'boss_siren'
+            : 'boss_dredger';
+      }
+      this.emitSnapshot();
+    }
+
+    // Dynamic spawns (slow down slightly while boss is active so fight stays readable)
+    this.spawnTimer -= dt;
+    if (this.spawnTimer <= 0 && (this.shiftTimeRemaining > 6 || this.isBossOvertime)) {
+      const bossSlowdown = this.boss ? 1.45 : 1.0;
+      this.spawnTimer =
+        shift.spawnIntervalSec * bossSlowdown * (0.82 + Math.random() * 0.36);
+      const archetype = this.pickWeightedArchetype(shift.weights);
+      this.spawnBlip(archetype, Math.random() * 360);
+    }
+  }
+
+  private pickWeightedArchetype(weights: Record<EntityArchetype, number>): EntityArchetype {
+    const entries = Object.entries(weights) as [EntityArchetype, number][];
+    const total = entries.reduce((sum, [, w]) => sum + w, 0);
+    if (total <= 0) return 'STALKER';
+    let roll = Math.random() * total;
+    for (const [arch, w] of entries) {
+      roll -= w;
+      if (roll <= 0) return arch;
+    }
+    return 'STALKER';
+  }
+
+  private spawnBlip(archetype: EntityArchetype, bearingDeg: number): void {
+    const blip = createBlip(this.nextId++, archetype, bearingDeg, Math.random());
+    this.blips.push(blip);
+  }
+
+  private updateDrones(dt: number): void {
+    for (let i = this.drones.length - 1; i >= 0; i--) {
+      const drone = this.drones[i];
+      drone.trail.push({ x: drone.x, y: drone.y, alpha: 1 });
+      if (drone.trail.length > 8) {
+        drone.trail.shift();
+      }
+
+      const dx = drone.targetX - drone.x;
+      const dy = drone.targetY - drone.y;
+      const dist = Math.hypot(dx, dy);
+      const stepDist = drone.speed * dt;
+
+      if (dist <= stepDist) {
+        this.detonateDrone(drone);
+        this.drones.splice(i, 1);
+      } else {
+        drone.x += (dx / dist) * stepDist;
+        drone.y += (dy / dist) * stepDist;
+      }
+    }
+  }
+
+  private detonateDrone(drone: InterceptorDrone): void {
+    const outcome = evaluateBlastHits(
+      this.blips,
+      drone.targetX,
+      drone.targetY,
+      drone.blastRadius,
+      drone.damage
+    );
+
+    let bossHitOutcome: ReturnType<typeof evaluateBossBlastHit> | null = null;
+    if (this.boss && !this.boss.dying) {
+      bossHitOutcome = evaluateBossBlastHit(
+        this.boss,
+        drone.targetX,
+        drone.targetY,
+        drone.blastRadius,
+        drone.damage
+      );
+    }
+
+    const heavy =
+      outcome.killedIds.length > 0 ||
+      outcome.damagedIds.length > 0 ||
+      Boolean(bossHitOutcome?.hit && !bossHitOutcome.deflected);
+    this.sound.playDetonation(heavy);
+    this.addShake(heavy ? 0.45 : 0.25);
+
+    this.sonarWaves.push({
+      id: this.nextId++,
+      x: drone.targetX,
+      y: drone.targetY,
+      radius: 0.015,
+      maxRadius: drone.blastRadius * 1.4,
+      alpha: 1,
+      color: heavy ? HOSTILE_CRIMSON : CYAN_PULSE,
+    });
+
+    this.spawnBurst(
+      drone.targetX,
+      drone.targetY,
+      heavy ? 26 : 12,
+      heavy ? HOSTILE_CRIMSON : UNKNOWN_COLOR
+    );
+
+    if (outcome.killedIds.length > 0) {
+      this.hitstopTimer = 0.045;
+      this.shiftKills += outcome.killedIds.length;
+      this.totalKills += outcome.killedIds.length;
+    }
+
+    if (outcome.salvageDelta !== 0) {
+      this.salvageCredits = Math.max(0, this.salvageCredits + outcome.salvageDelta);
+      if (outcome.salvageDelta > 0) {
+        this.shiftSalvageEarned += outcome.salvageDelta;
+      }
+    }
+
+    if (bossHitOutcome?.hit && this.boss) {
+      if (bossHitOutcome.deflected) {
+        this.sound.playUiClick(0.5);
+        this.addCallout(this.boss.x, this.boss.y, 'DEFLECTED — PING FIRST!', CYAN_PULSE);
+        this.pushLog(
+          `${this.boss.name} SHIELD DEFLECTED WARHEAD! PING [1] OR LURE [Q] TO BREAK SHIELD`,
+          'warn'
+        );
+      } else if (bossHitOutcome.killed) {
+        this.hitstopTimer = 0.075;
+        this.addShake(0.85);
+        this.spawnBurst(this.boss.x, this.boss.y, 44, HOSTILE_CRIMSON);
+        this.salvageCredits += bossHitOutcome.salvageReward;
+        this.shiftSalvageEarned += bossHitOutcome.salvageReward;
+        this.shiftKills += 1;
+        this.totalKills += 1;
+        this.sound.playShiftClear();
+        this.addCallout(
+          this.boss.x,
+          this.boss.y,
+          `BOSS NEUTRALIZED +${bossHitOutcome.salvageReward}`,
+          PHOSPHOR_GREEN
+        );
+        this.pushLog(
+          `${this.boss.name} DESTROYED! +${bossHitOutcome.salvageReward} SALVAGE`,
+          'success'
+        );
+      } else {
+        this.hitstopTimer = 0.05;
+        this.addCallout(
+          this.boss.x,
+          this.boss.y,
+          bossHitOutcome.phaseChanged
+            ? `PHASE ${this.boss.phase} — SHIELD UP!`
+            : `BOSS HIT (${this.boss.hp}/${this.boss.maxHp})`,
+          bossHitOutcome.phaseChanged ? UNKNOWN_COLOR : HOSTILE_CRIMSON
+        );
+        if (bossHitOutcome.phaseChanged) {
+          this.sound.playAlarm(false);
+          this.pushLog(
+            `${this.boss.name} ENTERED PHASE ${this.boss.phase} — SHIELD ENGAGED`,
+            'warn'
+          );
+        }
+      }
+    }
+
+    if (outcome.killedIds.length > 0) {
+      this.addCallout(
+        drone.targetX,
+        drone.targetY,
+        `+${outcome.salvageDelta > 0 ? outcome.salvageDelta : 0} SALVAGE`,
+        PHOSPHOR_GREEN
+      );
+      this.pushLog(
+        `INTERCEPTOR IMPACT: ${outcome.killedIds.length} HOSTILE NEUTRALIZED (+${outcome.salvageDelta} SALVAGE)`,
+        'success'
+      );
+    } else if (outcome.damagedIds.length > 0) {
+      this.addCallout(drone.targetX, drone.targetY, 'ARMOR HIT', UNKNOWN_COLOR);
+      this.pushLog('LEVIATHAN ARMOR DAMAGED — SECOND IMPACT REQUIRED', 'warn');
+    } else if (outcome.friendlyHitIds.length > 0) {
+      this.sound.playAlarm(true);
+      this.addCallout(drone.targetX, drone.targetY, 'FRIENDLY FIRE -30', HOSTILE_CRIMSON);
+      this.pushLog('PENALTY: FRIENDLY VESSEL DESTROYED (-30 SALVAGE)', 'danger');
+    } else if (outcome.decoyHitIds.length > 0) {
+      this.addCallout(drone.targetX, drone.targetY, 'DECOY WASTED', '#93a39b');
+      this.pushLog('INTERCEPTOR DETONATED ON ECHO DECOY', 'warn');
+    } else if (!bossHitOutcome?.hit) {
+      this.addCallout(drone.targetX, drone.targetY, 'NO CONTACT', '#93a39b');
+    }
+
+    this.emitSnapshot();
+  }
+
+  private applyHullDamage(amount: number, sourceLabel: string): void {
+    this.hull = Math.max(0, this.hull - amount);
+    this.hullFlashAlpha = 1.0;
+    this.addShake(0.72);
+    this.hitstopTimer = 0.055;
+    this.sound.playDetonation(true);
+    this.sound.playAlarm(true);
+    this.spawnBurst(0, 0, 26, HOSTILE_CRIMSON);
+    this.addCallout(0, -0.08, `-${amount} HULL BREACH`, HOSTILE_CRIMSON);
+    this.pushLog(`WARNING: HULL BREACH BY ${sourceLabel} (-${amount} HP)`, 'danger');
+
+    if (this.hull <= 0) {
+      this.sound.stopAmbient();
+      this.defeatBeatTimer = 0.52;
+    }
+    this.emitSnapshot();
+  }
+
+  private completeShift(): void {
+    this.sound.stopAmbient();
+    this.sound.playShiftClear();
+
+    const shift = this.getActiveShift();
+    this.salvageCredits += shift.completionBonus;
+    this.shiftSalvageEarned += shift.completionBonus;
+    const stats = computeStationStats(this.upgrades);
+
+    if (shift.isCustom) {
+      this.endSnapshot = {
+        outcome: 'VICTORY',
+        shiftReached: 1,
+        totalShifts: 1,
+        salvageEarned: this.shiftSalvageEarned,
+        hostilesNeutralized: this.shiftKills,
+        friendliesSpared: this.totalFriendliesSpared,
+        hullRemaining: Math.round(this.hull),
+        maxHull: stats.maxHull,
+        isCustomScenario: true,
+      };
+      this.setPhase('VICTORY');
+      this.emitSnapshot();
+      return;
+    }
+
+    if (this.currentShiftIndex >= SHIFTS.length - 1) {
+      this.endSnapshot = {
+        outcome: 'VICTORY',
+        shiftReached: shift.shiftNumber,
+        totalShifts: SHIFTS.length,
+        salvageEarned: this.salvageCredits,
+        hostilesNeutralized: this.totalKills,
+        friendliesSpared: this.totalFriendliesSpared,
+        hullRemaining: Math.round(this.hull),
+        maxHull: stats.maxHull,
+      };
+      this.activeCutscene = 'dawn_victory';
+      this.setPhase('VICTORY');
+      this.saveCareer();
+      this.emitSnapshot();
+      return;
+    }
+
+    this.pushLog(
+      `SHIFT ${String(shift.shiftNumber).padStart(2, '0')} COMPLETE: +${shift.completionBonus} BONUS SALVAGE`,
+      'success'
+    );
+    this.saveCareer();
+    this.setPhase('UPGRADE');
+    this.emitSnapshot();
+  }
+
+  private finishGameOver(): void {
+    const shift = this.getActiveShift();
+    const stats = computeStationStats(this.upgrades);
+    this.endSnapshot = {
+      outcome: 'GAME_OVER',
+      shiftReached: shift.isCustom ? 1 : shift.shiftNumber,
+      totalShifts: shift.isCustom ? 1 : SHIFTS.length,
+      salvageEarned: shift.isCustom ? this.shiftSalvageEarned : this.salvageCredits,
+      hostilesNeutralized: shift.isCustom ? this.shiftKills : this.totalKills,
+      friendliesSpared: this.totalFriendliesSpared,
+      hullRemaining: 0,
+      maxHull: stats.maxHull,
+      isCustomScenario: Boolean(shift.isCustom),
+    };
+    this.setPhase('GAME_OVER');
+    this.emitSnapshot();
+  }
+
+  private spawnBurst(x: number, y: number, count: number, color: string): void {
+    for (let i = 0; i < count; i++) {
+      const p = this.particles[this.particleCursor];
+      this.particleCursor = (this.particleCursor + 1) % PARTICLE_POOL_SIZE;
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 0.08 + Math.random() * 0.28;
+      p.active = true;
+      p.x = x;
+      p.y = y;
+      p.vx = Math.cos(angle) * speed;
+      p.vy = Math.sin(angle) * speed;
+      p.maxLife = 0.35 + Math.random() * 0.35;
+      p.life = p.maxLife;
+      p.size = 1.5 + Math.random() * 2.4;
+      p.color = color;
+    }
+  }
+
+  private updateParticles(dt: number): void {
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      p.life -= dt;
+      if (p.life <= 0) {
+        p.active = false;
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.94;
+      p.vy *= 0.94;
+    }
+  }
+
+  private clearParticles(): void {
+    for (let i = 0; i < PARTICLE_POOL_SIZE; i++) {
+      this.particles[i].active = false;
+    }
+  }
+
+  private addCallout(x: number, y: number, text: string, color: string): void {
+    this.callouts.push({
+      id: this.nextId++,
+      x,
+      y,
+      text,
+      color,
+      ttl: 1.4,
+      maxTtl: 1.4,
+    });
+  }
+
+  private updateCallouts(dt: number): void {
+    for (let i = this.callouts.length - 1; i >= 0; i--) {
+      const c = this.callouts[i];
+      c.ttl -= dt;
+      if (c.ttl <= 0) {
+        this.callouts.splice(i, 1);
+      }
+    }
+  }
+
+  private addShake(amount: number): void {
+    this.shakeTrauma = Math.min(1.0, this.shakeTrauma + amount);
+  }
+
+  private render(): void {
+    const stats = computeStationStats(this.upgrades);
+    const shakeMag = this.shakeTrauma * this.shakeTrauma * 12;
+    const shakeX = shakeMag > 0.1 ? (Math.random() * 2 - 1) * shakeMag : 0;
+    const shakeY = shakeMag > 0.1 ? (Math.random() * 2 - 1) * shakeMag : 0;
+
+    this.renderer.render({
+      sweepDeg: this.sweepDeg,
+      blips: this.blips,
+      boss: this.boss,
+      sonarWaves: this.sonarWaves,
+      drones: this.drones,
+      lures: this.lures,
+      particles: this.particles,
+      callouts: this.callouts,
+      cursor: this.cursor,
+      activeAbility: this.activeAbility,
+      blastRadius: stats.blastRadius,
+      shakeOffsetX: shakeX,
+      shakeOffsetY: shakeY,
+      isIdleDemo: this.phase !== 'PLAYING',
+      hullFlashAlpha: this.hullFlashAlpha,
+    });
+  }
+
+  private seedIdleDemoBlips(): void {
+    this.blips = [
+      createBlip(this.nextId++, 'STALKER', 42, 0.2),
+      createBlip(this.nextId++, 'FRIENDLY', 156, 0.7),
+      createBlip(this.nextId++, 'LEVIATHAN', 284, 0.4),
+    ];
+    this.blips[0].x = 0.42;
+    this.blips[0].y = -0.45;
+    this.blips[1].x = 0.25;
+    this.blips[1].y = 0.62;
+    this.blips[1].identified = true;
+    this.blips[2].x = -0.58;
+    this.blips[2].y = -0.18;
+    this.boss = null;
+    this.sonarWaves = [];
+    this.drones = [];
+    this.lures = [];
+    this.callouts = [];
+  }
+
+  private pushLog(text: string, severity: LogEntry['severity']): void {
+    const mins = Math.floor(this.shiftElapsed / 60)
+      .toString()
+      .padStart(2, '0');
+    const secs = Math.floor(this.shiftElapsed % 60)
+      .toString()
+      .padStart(2, '0');
+    this.logs.unshift({
+      id: this.nextId++,
+      timestamp: `${mins}:${secs}`,
+      text,
+      severity,
+    });
+    if (this.logs.length > MAX_LOGS) {
+      this.logs.length = MAX_LOGS;
+    }
+  }
+
+  private setPhase(next: GamePhase): void {
+    this.phase = next;
+    let bodyState: BodyDataState = 'title';
+    if (next === 'PLAYING') {
+      bodyState = 'playing';
+    } else if (next === 'PAUSED' || next === 'BRIEFING' || next === 'UPGRADE') {
+      bodyState = 'paused';
+    } else if (next === 'VICTORY' || next === 'GAME_OVER') {
+      bodyState = 'gameover';
+    }
+    if (typeof document !== 'undefined') {
+      document.body.dataset.state = bodyState;
+    }
+  }
+
+  private saveCareer(): void {
+    if (this.customShiftOverride) return;
+    try {
+      const payload: CareerSaveData = {
+        currentShiftIndex: this.currentShiftIndex,
+        highestShiftReached: this.highestShiftReached,
+        salvageCredits: this.salvageCredits,
+        hull: Math.round(this.hull),
+        upgrades: this.upgrades,
+        totalKills: this.totalKills,
+        totalFriendliesSpared: this.totalFriendliesSpared,
+        muted: this.sound.isMuted(),
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      this.hasSavedCareer = true;
+    } catch {
+      // Ignore storage quota errors
+    }
+  }
+
+  private loadCareer(): void {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as Partial<CareerSaveData>;
+      if (typeof parsed.currentShiftIndex === 'number') {
+        this.currentShiftIndex = Math.max(
+          0,
+          Math.min(SHIFTS.length - 1, parsed.currentShiftIndex)
+        );
+      }
+      if (typeof parsed.highestShiftReached === 'number') {
+        this.highestShiftReached = parsed.highestShiftReached;
+      }
+      if (typeof parsed.salvageCredits === 'number') {
+        this.salvageCredits = Math.max(0, parsed.salvageCredits);
+      }
+      if (parsed.upgrades) {
+        this.upgrades = { ...DEFAULT_UPGRADES, ...parsed.upgrades };
+      }
+      const stats = computeStationStats(this.upgrades);
+      if (typeof parsed.hull === 'number') {
+        this.hull = Math.max(20, Math.min(stats.maxHull, parsed.hull));
+        this.hullGhost = this.hull;
+      }
+      if (typeof parsed.totalKills === 'number') {
+        this.totalKills = parsed.totalKills;
+      }
+      if (typeof parsed.totalFriendliesSpared === 'number') {
+        this.totalFriendliesSpared = parsed.totalFriendliesSpared;
+      }
+      if (typeof parsed.muted === 'boolean') {
+        this.sound.setMuted(parsed.muted);
+      }
+      this.hasSavedCareer = this.currentShiftIndex > 0 || this.salvageCredits > 0;
+    } catch {
+      // Ignore corrupt save data
+    }
+  }
+
+  public getSnapshot(): HUDStateSnapshot {
+    const shift = this.getActiveShift();
+    const stats = computeStationStats(this.upgrades);
+    const mods = this.getActiveModifiers();
+
+    return {
+      phase: this.phase,
+      activeCutscene: this.activeCutscene,
+      tutorialOpen: this.tutorialOpen,
+      shiftNumber: shift.isCustom ? 0 : shift.shiftNumber,
+      totalShifts: SHIFTS.length,
+      shiftCodeName: shift.codeName,
+      shiftTimeRemaining: Math.ceil(this.shiftTimeRemaining),
+      shiftDuration: shift.durationSec,
+      isBossOvertime: this.isBossOvertime,
+      isCustomScenario: Boolean(shift.isCustom),
+      activeModifiers: mods,
+      activeBoss:
+        this.boss && !this.boss.dying
+          ? {
+              bossId: this.boss.bossId,
+              name: this.boss.name,
+              title: this.boss.title,
+              hp: this.boss.hp,
+              maxHp: this.boss.maxHp,
+              phase: this.boss.phase,
+              phaseThresholds: this.boss.phaseThresholds,
+              shielded: this.boss.shielded,
+              telegraphActive: this.boss.pendingAction !== null,
+              pendingAction: this.boss.pendingAction,
+              counterMeasureHint: BOSS_BLUEPRINTS[this.boss.bossId].counterMeasureHint,
+            }
+          : null,
+      hull: Math.round(this.hull),
+      maxHull: stats.maxHull,
+      hullGhost: Math.round(this.hullGhost),
+      energy: Math.round(this.energy),
+      maxEnergy: stats.maxEnergy,
+      energyRegen: stats.energyRegenPerSec * mods.energyRegenMultiplier,
+      salvageCredits: Math.round(this.salvageCredits),
+      shiftSalvageEarned: Math.round(this.shiftSalvageEarned),
+      shiftKills: this.shiftKills,
+      activeAbility: this.activeAbility,
+      cooldowns: { ...this.cooldowns },
+      maxCooldowns: { ...ABILITY_COOLDOWNS },
+      upgrades: { ...this.upgrades },
+      muted: this.sound.isMuted(),
+      cursor: { ...this.cursor },
+      logs: [...this.logs],
+      activeContactsCount:
+        this.blips.filter((b) => !b.dying).length + (this.boss && !this.boss.dying ? 1 : 0),
+      endSnapshot: this.endSnapshot,
+      hasSavedCareer: this.hasSavedCareer,
+    };
+  }
+
+  private emitSnapshot(): void {
+    this.onSnapshot(this.getSnapshot());
+  }
+}
