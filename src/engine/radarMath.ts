@@ -1,5 +1,17 @@
+import { BOSS_BLUEPRINTS } from '../data/bosses';
 import { ENTITY_BLUEPRINTS, FRIENDLY_PENALTY, FRIENDLY_SPARE_BONUS } from '../data/entities';
-import type { AcousticLure, EntityArchetype, RadarBlip } from '../types/game';
+import type {
+  AcousticLure,
+  BossEntity,
+  BossId,
+  BossPendingAction,
+  BossPhase,
+  EntityArchetype,
+  RadarBlip,
+  RailTorpedo,
+  SectorBlindSpot,
+  SonarBuoy,
+} from '../types/game';
 
 export const STATION_IMPACT_RADIUS = 0.065;
 export const DECOY_VANISH_RADIUS = 0.25;
@@ -7,15 +19,33 @@ export const RADAR_MAX_KM = 5.0;
 export const MIN_BLIP_ALPHA = 0.08;
 export const BLIP_DECAY_DURATION = 3.5;
 export const SONAR_PING_RADIUS = 0.32;
+
 export const ABILITY_COSTS = {
   PING: 20,
   INTERCEPTOR: 35,
   LURE: 30,
+  BUOY: 25,
+  TORPEDO: 42,
 } as const;
+
 export const ABILITY_COOLDOWNS = {
   PING: 1.5,
   INTERCEPTOR: 3.0,
   LURE: 8.0,
+  BUOY: 7.0,
+  TORPEDO: 4.5,
+} as const;
+
+export const SPECIAL_COSTS = {
+  EMP_BURST: 45,
+  OVERCLOCK: 35,
+  NANITE_SEAL: 50,
+} as const;
+
+export const SPECIAL_COOLDOWNS = {
+  EMP_BURST: 16.0,
+  OVERCLOCK: 22.0,
+  NANITE_SEAL: 24.0,
 } as const;
 
 export function normalizeDeg(deg: number): number {
@@ -52,11 +82,19 @@ export function didSweepCrossAngle(prevDeg: number, deltaDeg: number, targetDeg:
   return rel <= deltaDeg;
 }
 
-export function computeDecayedAlpha(timeSinceRevealed: number): number {
+export function isAngleInBlindSpot(bearingDeg: number, blindSpot?: SectorBlindSpot | null): boolean {
+  if (!blindSpot) return false;
+  const diff = Math.abs(normalizeDeg(bearingDeg - blindSpot.centerBearingDeg + 180) - 180);
+  return diff <= blindSpot.halfSpanDeg;
+}
+
+export function computeDecayedAlpha(
+  timeSinceRevealed: number,
+  decayDuration = BLIP_DECAY_DURATION
+): number {
   if (timeSinceRevealed <= 0) return 1.0;
-  if (timeSinceRevealed >= BLIP_DECAY_DURATION) return MIN_BLIP_ALPHA;
-  const t = timeSinceRevealed / BLIP_DECAY_DURATION;
-  // Smooth exponential-feel curve from 1.0 down to 0.08
+  if (timeSinceRevealed >= decayDuration) return MIN_BLIP_ALPHA;
+  const t = timeSinceRevealed / decayDuration;
   return MIN_BLIP_ALPHA + (1.0 - MIN_BLIP_ALPHA) * Math.pow(1 - t, 1.8);
 }
 
@@ -64,16 +102,16 @@ export function createBlip(
   id: number,
   archetype: EntityArchetype,
   bearingDeg: number,
-  phaseOffset = 0
+  phaseOffset = 0,
+  spawnPosOverride?: { x: number; y: number }
 ): RadarBlip {
   const bp = ENTITY_BLUEPRINTS[archetype];
-  const spawnRange = archetype === 'FRIENDLY' ? 0.98 : 0.96;
-  const pos = bearingRangeToCartesian(bearingDeg, spawnRange);
+  const spawnRange = archetype === 'FRIENDLY' ? 0.98 : archetype === 'MINE_LAYER' ? 0.94 : 0.96;
+  const pos = spawnPosOverride ?? bearingRangeToCartesian(bearingDeg, spawnRange);
 
   let chordTargetX = 0;
   let chordTargetY = 0;
   if (archetype === 'FRIENDLY') {
-    // Move across a chord safely away from station center
     const exitBearing = normalizeDeg(bearingDeg + 115 + (phaseOffset > 0.5 ? 25 : -25));
     const exitPos = bearingRangeToCartesian(exitBearing, 1.06);
     chordTargetX = exitPos.x;
@@ -89,9 +127,9 @@ export function createBlip(
     vy: 0,
     hp: bp.maxHp,
     maxHp: bp.maxHp,
-    alpha: 0.45,
-    timeSinceRevealed: 1.4,
-    identified: false,
+    alpha: archetype === 'MINE' ? 0.85 : 0.45,
+    timeSinceRevealed: archetype === 'MINE' ? 0.3 : 1.4,
+    identified: archetype === 'MINE',
     pingBoostTimer: 0,
     hitFlashTimer: 0,
     phaseOffset,
@@ -104,7 +142,18 @@ export function createBlip(
     dying: false,
     dyingTimer: 0,
     trail: [],
+    mimicPingCount: 0,
+    mimicExposed: archetype !== 'MIMIC',
+    mineDropTimer: archetype === 'MINE_LAYER' ? 5.5 + phaseOffset * 2.5 : undefined,
+    stunTimer: 0,
+    slowTimer: 0,
   };
+}
+
+export interface BlipStepOptions {
+  buoys?: SonarBuoy[];
+  blindSpot?: SectorBlindSpot | null;
+  decayDurationSec?: number;
 }
 
 export interface BlipStepResult {
@@ -113,22 +162,23 @@ export interface BlipStepResult {
   vanishedHarmlessly: boolean;
   friendlyEscaped: boolean;
   spareBonus: number;
+  shouldDropMine: boolean;
+  mimicJustExposed: boolean;
 }
 
 export function stepBlipMotion(
   blip: RadarBlip,
   dt: number,
   lures: AcousticLure[],
-  shiftSpeedScale = 1
+  shiftSpeedScale = 1,
+  options: BlipStepOptions = {}
 ): BlipStepResult {
   const bp = ENTITY_BLUEPRINTS[blip.archetype];
   blip.age += dt;
-  if (blip.pingBoostTimer > 0) {
-    blip.pingBoostTimer = Math.max(0, blip.pingBoostTimer - dt);
-  }
-  if (blip.hitFlashTimer > 0) {
-    blip.hitFlashTimer = Math.max(0, blip.hitFlashTimer - dt);
-  }
+  if (blip.pingBoostTimer > 0) blip.pingBoostTimer = Math.max(0, blip.pingBoostTimer - dt);
+  if (blip.hitFlashTimer > 0) blip.hitFlashTimer = Math.max(0, blip.hitFlashTimer - dt);
+  if (blip.stunTimer && blip.stunTimer > 0) blip.stunTimer = Math.max(0, blip.stunTimer - dt);
+  if (blip.slowTimer && blip.slowTimer > 0) blip.slowTimer = Math.max(0, blip.slowTimer - dt);
 
   if (blip.dying) {
     blip.dyingTimer = Math.max(0, blip.dyingTimer - dt);
@@ -138,13 +188,50 @@ export function stepBlipMotion(
       vanishedHarmlessly: blip.dyingTimer <= 0,
       friendlyEscaped: false,
       spareBonus: 0,
+      shouldDropMine: false,
+      mimicJustExposed: false,
     };
   }
 
-  blip.timeSinceRevealed += dt;
-  blip.alpha = computeDecayedAlpha(blip.timeSinceRevealed);
+  // Sonar Buoy continuous illumination
+  let buoyIlluminated = false;
+  if (options.buoys && options.buoys.length > 0) {
+    for (const buoy of options.buoys) {
+      if (Math.hypot(buoy.x - blip.x, buoy.y - blip.y) <= buoy.revealRadius) {
+        buoyIlluminated = true;
+        break;
+      }
+    }
+  }
 
-  // Determine attraction target
+  const brg = cartesianToBearingDeg(blip.x, blip.y);
+  const inBlind = !buoyIlluminated && isAngleInBlindSpot(brg, options.blindSpot);
+  const decayMult = inBlind ? 2.25 : 1.0;
+
+  if (buoyIlluminated) {
+    blip.timeSinceRevealed = 0;
+    blip.alpha = 1.0;
+  } else {
+    blip.timeSinceRevealed += dt * decayMult;
+    blip.alpha = computeDecayedAlpha(
+      blip.timeSinceRevealed,
+      options.decayDurationSec ?? BLIP_DECAY_DURATION
+    );
+  }
+
+  // Stunned blips pause movement
+  if (blip.stunTimer && blip.stunTimer > 0) {
+    return {
+      reachedStation: false,
+      hullDamage: 0,
+      vanishedHarmlessly: false,
+      friendlyEscaped: false,
+      spareBonus: 0,
+      shouldDropMine: false,
+      mimicJustExposed: false,
+    };
+  }
+
   let targetX = 0;
   let targetY = 0;
   let attractedByLure = false;
@@ -152,7 +239,7 @@ export function stepBlipMotion(
   if (blip.archetype === 'FRIENDLY') {
     targetX = blip.chordTargetX;
     targetY = blip.chordTargetY;
-  } else if (blip.archetype === 'STALKER' && lures.length > 0) {
+  } else if ((blip.archetype === 'STALKER' || (blip.archetype === 'MIMIC' && blip.mimicExposed)) && lures.length > 0) {
     let bestDist = Infinity;
     for (const lure of lures) {
       const d = Math.hypot(lure.x - blip.x, lure.y - blip.y);
@@ -161,6 +248,9 @@ export function stepBlipMotion(
         targetX = lure.x;
         targetY = lure.y;
         attractedByLure = true;
+        if (lure.slowPower > 0) {
+          blip.slowTimer = Math.max(blip.slowTimer ?? 0, lure.slowPower);
+        }
       }
     }
   }
@@ -178,15 +268,36 @@ export function stepBlipMotion(
   if (blip.archetype === 'STALKER' && blip.pingBoostTimer > 0) {
     speed *= 1.45;
   }
+  if (blip.archetype === 'MIMIC' && blip.mimicExposed) {
+    speed *= 1.28;
+  }
+  if (blip.slowTimer && blip.slowTimer > 0) {
+    speed *= 0.55;
+  }
   if (attractedByLure && dist < 0.06) {
-    // Orbit around the lure beacon while lured
     speed *= 0.7;
   }
 
   const sway =
     bp.erraticAmp * Math.sin(blip.age * bp.erraticFreq + blip.phaseOffset * Math.PI * 2);
 
-  if (attractedByLure && dist < 0.06) {
+  let shouldDropMine = false;
+  if (blip.archetype === 'MINE_LAYER') {
+    const r = Math.hypot(blip.x, blip.y);
+    const orbitR = 0.62;
+    const radialBias = r > orbitR + 0.05 ? 0.65 : r < orbitR - 0.05 ? -0.3 : 0.05;
+    const orbitDir = blip.phaseOffset > 0.5 ? 1 : -1;
+    blip.vx = (dirX * radialBias + perpX * 0.9 * orbitDir) * speed;
+    blip.vy = (dirY * radialBias + perpY * 0.9 * orbitDir) * speed;
+
+    if (typeof blip.mineDropTimer === 'number') {
+      blip.mineDropTimer -= dt;
+      if (blip.mineDropTimer <= 0) {
+        blip.mineDropTimer = 8.0 + Math.random() * 3.0;
+        shouldDropMine = true;
+      }
+    }
+  } else if (attractedByLure && dist < 0.06) {
     blip.vx = perpX * speed;
     blip.vy = perpY * speed;
   } else {
@@ -200,6 +311,16 @@ export function stepBlipMotion(
 
   const rangeFromCenter = Math.hypot(blip.x, blip.y);
 
+  // MIMIC reveals automatically when closing past 0.48 radius
+  let mimicJustExposed = false;
+  if (blip.archetype === 'MIMIC' && !blip.mimicExposed && rangeFromCenter <= 0.48) {
+    blip.mimicExposed = true;
+    blip.identified = true;
+    blip.alpha = 1.0;
+    blip.timeSinceRevealed = 0;
+    mimicJustExposed = true;
+  }
+
   if (blip.archetype === 'FRIENDLY') {
     const distToExit = Math.hypot(blip.chordTargetX - blip.x, blip.chordTargetY - blip.y);
     if (distToExit < 0.05 || (blip.age > 3 && rangeFromCenter > 1.07)) {
@@ -209,6 +330,8 @@ export function stepBlipMotion(
         vanishedHarmlessly: false,
         friendlyEscaped: true,
         spareBonus: FRIENDLY_SPARE_BONUS,
+        shouldDropMine: false,
+        mimicJustExposed: false,
       };
     }
     return {
@@ -217,6 +340,8 @@ export function stepBlipMotion(
       vanishedHarmlessly: false,
       friendlyEscaped: false,
       spareBonus: 0,
+      shouldDropMine: false,
+      mimicJustExposed: false,
     };
   }
 
@@ -227,6 +352,8 @@ export function stepBlipMotion(
       vanishedHarmlessly: true,
       friendlyEscaped: false,
       spareBonus: 0,
+      shouldDropMine: false,
+      mimicJustExposed: false,
     };
   }
 
@@ -241,6 +368,8 @@ export function stepBlipMotion(
       vanishedHarmlessly: false,
       friendlyEscaped: false,
       spareBonus: 0,
+      shouldDropMine: false,
+      mimicJustExposed,
     };
   }
 
@@ -250,11 +379,14 @@ export function stepBlipMotion(
     vanishedHarmlessly: false,
     friendlyEscaped: false,
     spareBonus: 0,
+    shouldDropMine,
+    mimicJustExposed,
   };
 }
 
 export interface SonarPingResult {
   identifiedIds: number[];
+  exposedMimicIds: number[];
   revealedCount: number;
 }
 
@@ -262,9 +394,12 @@ export function applySonarPing(
   blips: RadarBlip[],
   pingX: number,
   pingY: number,
-  pingRadius = SONAR_PING_RADIUS
+  pingRadius = SONAR_PING_RADIUS,
+  pingStunSec = 0,
+  mimicOneShot = false
 ): SonarPingResult {
   const identifiedIds: number[] = [];
+  const exposedMimicIds: number[] = [];
   let revealedCount = 0;
 
   for (const blip of blips) {
@@ -274,17 +409,41 @@ export function applySonarPing(
       blip.alpha = 1.0;
       blip.timeSinceRevealed = 0;
       revealedCount++;
-      if (!blip.identified) {
+
+      if (blip.archetype === 'MIMIC' && !blip.mimicExposed) {
+        const nextCount = (blip.mimicPingCount ?? 0) + 1;
+        blip.mimicPingCount = nextCount;
+        if (mimicOneShot || nextCount >= 2) {
+          blip.mimicExposed = true;
+          blip.identified = true;
+          exposedMimicIds.push(blip.id);
+          identifiedIds.push(blip.id);
+        } else if (!blip.identified) {
+          blip.identified = true;
+          identifiedIds.push(blip.id);
+        }
+      } else if (!blip.identified) {
         blip.identified = true;
         identifiedIds.push(blip.id);
       }
+
       if (blip.archetype === 'STALKER') {
         blip.pingBoostTimer = 2.2;
+      }
+
+      if (
+        pingStunSec > 0 &&
+        (blip.archetype === 'STALKER' ||
+          blip.archetype === 'LEVIATHAN' ||
+          blip.archetype === 'MINE_LAYER' ||
+          (blip.archetype === 'MIMIC' && blip.mimicExposed))
+      ) {
+        blip.stunTimer = Math.max(blip.stunTimer ?? 0, pingStunSec);
       }
     }
   }
 
-  return { identifiedIds, revealedCount };
+  return { identifiedIds, exposedMimicIds, revealedCount };
 }
 
 export interface BlastOutcome {
@@ -318,6 +477,9 @@ export function evaluateBlastHits(
       blip.alpha = 1.0;
       blip.timeSinceRevealed = 0;
       blip.hitFlashTimer = 0.12;
+      if (blip.archetype === 'MIMIC') {
+        blip.mimicExposed = true;
+      }
 
       if (blip.archetype === 'FRIENDLY') {
         blip.hp = 0;
@@ -360,8 +522,145 @@ export function evaluateBlastHits(
   };
 }
 
-import { BOSS_BLUEPRINTS } from '../data/bosses';
-import type { BossEntity, BossId, BossPendingAction, BossPhase } from '../types/game';
+function distToSegment(px: number, py: number, ax: number, ay: number, bx: number, by: number): number {
+  const abx = bx - ax;
+  const aby = by - ay;
+  const lenSq = abx * abx + aby * aby;
+  if (lenSq <= 1e-9) return Math.hypot(px - ax, py - ay);
+  const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+  return Math.hypot(px - (ax + abx * t), py - (ay + aby * t));
+}
+
+export function stepRailTorpedo(
+  torpedo: RailTorpedo,
+  blips: RadarBlip[],
+  boss: BossEntity | null,
+  dt: number
+): {
+  outcome: BlastOutcome;
+  bossHit: ReturnType<typeof evaluateBossBlastHit> | null;
+  expired: boolean;
+} {
+  torpedo.age += dt;
+  const prevX = torpedo.x;
+  const prevY = torpedo.y;
+  torpedo.trail.push({ x: prevX, y: prevY, alpha: 1 });
+  if (torpedo.trail.length > 12) torpedo.trail.shift();
+
+  torpedo.x += torpedo.dirX * torpedo.speed * dt;
+  torpedo.y += torpedo.dirY * torpedo.speed * dt;
+
+  let salvageDelta = 0;
+  let kills = 0;
+  const damagedIds: number[] = [];
+  const killedIds: number[] = [];
+  const friendlyHitIds: number[] = [];
+  const decoyHitIds: number[] = [];
+
+  for (const blip of blips) {
+    if (blip.dying || torpedo.hitIds.includes(blip.id)) continue;
+    // Smart-fuzed torpedo ignores Friendlies and Decoys
+    if (blip.archetype === 'FRIENDLY' || blip.archetype === 'DECOY') continue;
+    if (distToSegment(blip.x, blip.y, prevX, prevY, torpedo.x, torpedo.y) <= torpedo.hitRadius) {
+      torpedo.hitIds.push(blip.id);
+      blip.identified = true;
+      blip.alpha = 1.0;
+      blip.timeSinceRevealed = 0;
+      blip.hitFlashTimer = 0.14;
+      if (blip.archetype === 'MIMIC') blip.mimicExposed = true;
+
+      blip.hp -= torpedo.damage;
+      if (blip.hp <= 0) {
+        blip.hp = 0;
+        blip.dying = true;
+        blip.dyingTimer = 0.35;
+        kills++;
+        salvageDelta += ENTITY_BLUEPRINTS[blip.archetype].salvageReward;
+        killedIds.push(blip.id);
+      } else {
+        damagedIds.push(blip.id);
+      }
+    }
+  }
+
+  let bossHit: ReturnType<typeof evaluateBossBlastHit> | null = null;
+  if (boss && !boss.dying && !torpedo.hitIds.includes(boss.id)) {
+    if (distToSegment(boss.x, boss.y, prevX, prevY, torpedo.x, torpedo.y) <= torpedo.hitRadius + 0.04) {
+      torpedo.hitIds.push(boss.id);
+      bossHit = evaluateBossBlastHit(boss, boss.x, boss.y, torpedo.hitRadius + 0.04, torpedo.damage);
+    }
+  }
+
+  const expired = Math.hypot(torpedo.x, torpedo.y) > 1.08 || torpedo.age > 3.0;
+  return {
+    outcome: { salvageDelta, kills, damagedIds, killedIds, friendlyHitIds, decoyHitIds },
+    bossHit,
+    expired,
+  };
+}
+
+export function evaluateEmpShockwave(
+  blips: RadarBlip[],
+  boss: BossEntity | null,
+  radius: number,
+  damage: number,
+  stunSec: number
+): {
+  killedIds: number[];
+  stunnedIds: number[];
+  salvageDelta: number;
+  bossShieldBroken: boolean;
+} {
+  const killedIds: number[] = [];
+  const stunnedIds: number[] = [];
+  let salvageDelta = 0;
+
+  for (const blip of blips) {
+    if (blip.dying) continue;
+    if (blip.archetype === 'FRIENDLY' || blip.archetype === 'DECOY') continue;
+    const dist = Math.hypot(blip.x, blip.y);
+    if (dist <= radius) {
+      blip.identified = true;
+      blip.alpha = 1.0;
+      blip.timeSinceRevealed = 0;
+      blip.hitFlashTimer = 0.16;
+      if (blip.archetype === 'MIMIC') blip.mimicExposed = true;
+
+      // Knock back slightly
+      if (dist > 0.01) {
+        const push = Math.min(0.95, dist + 0.12) / dist;
+        blip.x *= push;
+        blip.y *= push;
+      }
+
+      blip.stunTimer = Math.max(blip.stunTimer ?? 0, stunSec);
+      stunnedIds.push(blip.id);
+
+      blip.hp -= damage;
+      if (blip.hp <= 0) {
+        blip.hp = 0;
+        blip.dying = true;
+        blip.dyingTimer = 0.35;
+        killedIds.push(blip.id);
+        salvageDelta += ENTITY_BLUEPRINTS[blip.archetype].salvageReward;
+      }
+    }
+  }
+
+  let bossShieldBroken = false;
+  if (boss && !boss.dying && Math.hypot(boss.x, boss.y) <= radius + 0.05) {
+    boss.alpha = 1.0;
+    boss.timeSinceRevealed = 0;
+    boss.stunTimer = Math.max(boss.stunTimer, stunSec);
+    if (boss.shielded) {
+      boss.shielded = false;
+      boss.shieldTimer = 0;
+      bossShieldBroken = true;
+    }
+  }
+
+  return { killedIds, stunnedIds, salvageDelta, bossShieldBroken };
+}
 
 export function createBossEntity(
   id: number,
@@ -443,10 +742,8 @@ export function stepBossEntity(
   }
 
   boss.timeSinceRevealed += dt;
-  // Bosses stay slightly more perceptible than normal blips (floor 0.16)
   boss.alpha = Math.max(0.16, computeDecayedAlpha(boss.timeSinceRevealed));
 
-  // Action & Telegraph state machine
   let startedTelegraph: BossPendingAction = null;
   let triggeredAction: BossPendingAction = null;
 
@@ -475,7 +772,6 @@ export function stepBossEntity(
             nextAction = 'SONAR_SCRAMBLE';
           }
         } else {
-          // APEX_DREDGER
           if (boss.phase === 1) {
             nextAction = 'MINION_SURGE';
           } else if (boss.phase === 2) {
@@ -493,14 +789,12 @@ export function stepBossEntity(
     }
   }
 
-  // Movement vector
   const distToCenter = Math.hypot(boss.x, boss.y);
   const toCenterX = distToCenter > 0.001 ? -boss.x / distToCenter : 0;
   const toCenterY = distToCenter > 0.001 ? -boss.y / distToCenter : 0;
   const tangentX = -toCenterY * boss.orbitDirection;
   const tangentY = toCenterX * boss.orbitDirection;
 
-  // Check if lured away from orbit
   let luredDirX = 0;
   let luredDirY = 0;
   let isLured = false;
@@ -520,7 +814,10 @@ export function stepBossEntity(
   if (boss.phase === 2) speed *= 1.15;
   if (boss.phase === 3) speed *= 1.32;
 
-  if (triggeredAction === 'RADIAL_CHARGE' || (boss.bossId === 'APEX_DREDGER' && boss.phase === 3 && boss.pendingAction === 'RADIAL_CHARGE')) {
+  if (
+    triggeredAction === 'RADIAL_CHARGE' ||
+    (boss.bossId === 'APEX_DREDGER' && boss.phase === 3 && boss.pendingAction === 'RADIAL_CHARGE')
+  ) {
     boss.vx = toCenterX * speed * 1.9;
     boss.vy = toCenterY * speed * 1.9;
   } else if (isLured) {
@@ -557,7 +854,6 @@ export function stepBossEntity(
 
   const nextDist = Math.hypot(boss.x, boss.y);
   if (nextDist <= STATION_IMPACT_RADIUS + 0.03) {
-    // Bounce boss back to mid-range after station impact
     const pushScale = nextDist > 0.001 ? 0.56 / nextDist : 1;
     boss.x = nextDist > 0.001 ? boss.x * pushScale : 0;
     boss.y = nextDist > 0.001 ? boss.y * pushScale : -0.56;
@@ -691,4 +987,3 @@ export function evaluateBossBlastHit(
     salvageReward: 0,
   };
 }
-

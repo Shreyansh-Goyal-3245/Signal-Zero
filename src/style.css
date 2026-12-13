@@ -112,9 +112,12 @@ body,
   border-left: 1px solid var(--crt-border);
   display: flex;
   flex-direction: column;
-  padding: 16px 18px;
-  gap: 14px;
-  overflow: hidden;
+  padding: 14px 16px;
+  gap: 12px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(51, 255, 136, 0.25) transparent;
 }
 
 .crt-panel-box {
@@ -150,9 +153,11 @@ body,
   cursor: not-allowed;
 }
 
-.crt-btn:focus-visible {
-  outline: 2px solid var(--crt-cyan);
+.crt-btn:focus-visible,
+.crt-gamepad-focus {
+  outline: 2px solid var(--crt-cyan) !important;
   outline-offset: 2px;
+  box-shadow: 0 0 14px rgba(0, 229, 255, 0.32);
 }
 
 .crt-btn-primary {
@@ -190,7 +195,7 @@ body,
 
 .event-log-scroll {
   flex: 1 1 auto;
-  min-height: 0;
+  min-height: 120px;
   overflow-y: auto;
   scrollbar-width: thin;
   scrollbar-color: rgba(51, 255, 136, 0.35) transparent;
@@ -245,6 +250,10 @@ body,
     gap: 10px;
     border-left: none;
     border-top: 1px solid var(--crt-border);
+  }
+
+  .crt-btn {
+    min-height: 40px;
   }
 
   .event-log-scroll {

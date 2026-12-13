@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, Play, Plus, Trash2, Upload, X } from 'lucide-react';
 import {
   createBlankScenario,
@@ -27,13 +27,29 @@ export function ScenarioEditorModal({ onClose, onLaunchScenario }: ScenarioEdito
   const [showImport, setShowImport] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
+  useEffect(() => {
+    const onBack = () => onClose();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.code === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('gamepad:back', onBack);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('gamepad:back', onBack);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [onClose]);
+
   const updateDraft = (patch: Partial<CustomScenarioConfig>) => {
     setDraft((prev) => sanitizeScenarioConfig({ ...prev, ...patch }));
   };
 
   const updateModifier = (
     key: keyof CustomScenarioConfig['modifiers'],
-    value: boolean | number
+    value: boolean | number | CustomScenarioConfig['modifiers']['blindSpot']
   ) => {
     setDraft((prev) =>
       sanitizeScenarioConfig({
@@ -349,6 +365,61 @@ export function ScenarioEditorModal({ onClose, onLaunchScenario }: ScenarioEdito
                   className="accent-[#ffb000]"
                 />
               </label>
+              <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <span className="text-[#d7f5e3]">Seismic Fault Shocks</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(draft.modifiers.seismicFaults)}
+                  onChange={(e) =>
+                    updateModifier('seismicFaults', e.target.checked)
+                  }
+                  className="accent-[#ffb000] w-4 h-4"
+                />
+              </label>
+
+              <div className="space-y-1.5 pt-1 border-t border-[#33ff88]/10">
+                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                  <span className="text-[#d7f5e3]">Thermal Blind Spot Wedge</span>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(draft.modifiers.blindSpot)}
+                    onChange={(e) =>
+                      updateModifier(
+                        'blindSpot',
+                        e.target.checked
+                          ? { centerBearingDeg: 45, halfSpanDeg: 32, label: 'THERMAL SHADOW' }
+                          : null
+                      )
+                    }
+                    className="accent-[#00e5ff] w-4 h-4"
+                  />
+                </label>
+
+                {draft.modifiers.blindSpot && (
+                  <label className="flex flex-col gap-1">
+                    <div className="flex justify-between">
+                      <span className="text-[#76a68a]">Blind Spot Center Bearing</span>
+                      <span className="text-[#00e5ff] tabular-nums">
+                        {draft.modifiers.blindSpot.centerBearingDeg}°
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={355}
+                      step={5}
+                      value={draft.modifiers.blindSpot.centerBearingDeg}
+                      onChange={(e) =>
+                        updateModifier('blindSpot', {
+                          ...draft.modifiers.blindSpot!,
+                          centerBearingDeg: Number(e.target.value),
+                        })
+                      }
+                      className="accent-[#00e5ff]"
+                    />
+                  </label>
+                )}
+              </div>
             </div>
           </div>
 
@@ -414,6 +485,9 @@ export function ScenarioEditorModal({ onClose, onLaunchScenario }: ScenarioEdito
                   >
                     <option value="STALKER">STALKER</option>
                     <option value="LEVIATHAN">LEVIATHAN</option>
+                    <option value="MIMIC">MIMIC</option>
+                    <option value="MINE_LAYER">MINE LAYER</option>
+                    <option value="MINE">ACOUSTIC MINE</option>
                     <option value="DECOY">DECOY</option>
                     <option value="FRIENDLY">FRIENDLY</option>
                   </select>
@@ -460,29 +534,37 @@ export function ScenarioEditorModal({ onClose, onLaunchScenario }: ScenarioEdito
             <div className="pt-2 border-t border-[#33ff88]/15 space-y-1.5 text-xs">
               <div className="text-[#76a68a]">AMBIENT SPAWN WEIGHTS</div>
               <div className="grid grid-cols-2 gap-2">
-                {(['STALKER', 'LEVIATHAN', 'DECOY', 'FRIENDLY'] as EntityArchetype[]).map(
-                  (arch) => (
-                    <label key={arch} className="flex items-center justify-between gap-2">
-                      <span className="text-[#b9dec8]">{arch}</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={1}
-                        step={0.05}
-                        value={draft.weights[arch]}
-                        onChange={(e) =>
-                          updateDraft({
-                            weights: {
-                              ...draft.weights,
-                              [arch]: Number(e.target.value) || 0,
-                            },
-                          })
-                        }
-                        className="w-16 bg-[#030806] border border-[#33ff88]/25 px-1.5 py-1 text-right text-[#d7f5e3] tabular-nums"
-                      />
-                    </label>
-                  )
-                )}
+                {(
+                  [
+                    'STALKER',
+                    'LEVIATHAN',
+                    'MIMIC',
+                    'MINE_LAYER',
+                    'MINE',
+                    'DECOY',
+                    'FRIENDLY',
+                  ] as EntityArchetype[]
+                ).map((arch) => (
+                  <label key={arch} className="flex items-center justify-between gap-2">
+                    <span className="text-[#b9dec8]">{arch}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={draft.weights[arch] ?? 0}
+                      onChange={(e) =>
+                        updateDraft({
+                          weights: {
+                            ...draft.weights,
+                            [arch]: Number(e.target.value) || 0,
+                          },
+                        })
+                      }
+                      className="w-16 bg-[#030806] border border-[#33ff88]/25 px-1.5 py-1 text-right text-[#d7f5e3] tabular-nums"
+                    />
+                  </label>
+                ))}
               </div>
             </div>
 

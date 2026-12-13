@@ -2,13 +2,14 @@ import {
   CYAN_PULSE,
   DEEP_ABYSS,
   ENTITY_BLUEPRINTS,
+  HAZARD_ORANGE,
   HOSTILE_CRIMSON,
+  MIMIC_VIOLET,
   PHOSPHOR_GREEN,
   UNKNOWN_COLOR,
 } from '../data/entities';
 import {
   RADAR_MAX_KM,
-  SONAR_PING_RADIUS,
   STATION_IMPACT_RADIUS,
 } from './radarMath';
 import type {
@@ -20,7 +21,12 @@ import type {
   InterceptorDrone,
   PooledParticle,
   RadarBlip,
+  RaidStateSnapshot,
+  RailTorpedo,
+  SectorBlindSpot,
+  SonarBuoy,
   SonarWave,
+  TurretBeam,
 } from '../types/game';
 
 export interface RadarRenderState {
@@ -29,16 +35,29 @@ export interface RadarRenderState {
   boss: BossEntity | null;
   sonarWaves: SonarWave[];
   drones: InterceptorDrone[];
+  torpedoes: RailTorpedo[];
   lures: AcousticLure[];
+  buoys: SonarBuoy[];
+  turretBeams: TurretBeam[];
   particles: PooledParticle[];
   callouts: FloatingCallout[];
   cursor: CursorTelemetry;
   activeAbility: AbilityMode;
+  pingRadius: number;
   blastRadius: number;
+  lureRadius: number;
+  buoyRadius: number;
+  turretRange: number;
+  hasShield: boolean;
+  shieldActive: boolean;
+  blindSpot?: SectorBlindSpot | null;
   shakeOffsetX: number;
   shakeOffsetY: number;
   isIdleDemo: boolean;
   hullFlashAlpha: number;
+  overclockActive: boolean;
+  subsystemGlitch: boolean;
+  raidState: RaidStateSnapshot | null;
 }
 
 export interface RadarViewportMetrics {
@@ -191,78 +210,99 @@ export class RadarRenderer {
     const { ctx, metrics } = this;
     const { width, height, centerX, centerY, radius } = metrics;
 
-    // 1. Blit pre-rendered static background + grid in one GPU-friendly call
+    const glitchShift =
+      state.subsystemGlitch && Math.random() < 0.18 ? (Math.random() - 0.5) * 6 : 0;
+
     ctx.fillStyle = DEEP_ABYSS;
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(
       this.gridCacheCanvas,
-      state.shakeOffsetX,
+      state.shakeOffsetX + glitchShift,
       state.shakeOffsetY,
       width,
       height
     );
 
     ctx.save();
-    ctx.translate(centerX + state.shakeOffsetX, centerY + state.shakeOffsetY);
+    ctx.translate(centerX + state.shakeOffsetX + glitchShift, centerY + state.shakeOffsetY);
 
-    // 3. Clip dynamic radar entities inside outer rim
     ctx.save();
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, Math.PI * 2);
     ctx.clip();
 
-    // Sweep phosphor wedge + leading beam
-    this.drawSweep(radius, state.sweepDeg);
-
-    // Acoustic lures
-    this.drawLures(radius, state.lures);
-
-    // Active sonar ping rings
-    this.drawSonarWaves(radius, state.sonarWaves);
-
-    // Radar blips & trails
-    this.drawBlips(radius, state.blips);
-
-    // Active Boss signature
-    if (state.boss) {
-      this.drawBoss(radius, state.boss);
+    if (state.blindSpot) {
+      this.drawBlindSpot(radius, state.blindSpot);
     }
 
-    // Interceptor drones
-    this.drawDrones(radius, state.drones);
+    this.drawSweep(radius, state.sweepDeg, state.overclockActive);
 
-    // Pooled explosion & spark particles
+    if (state.raidState) {
+      this.drawRaidArena(radius, state.raidState);
+    } else {
+      this.drawLures(radius, state.lures);
+      this.drawBuoys(radius, state.buoys);
+      this.drawSonarWaves(radius, state.sonarWaves);
+      this.drawBlips(radius, state.blips);
+
+      if (state.boss) {
+        this.drawBoss(radius, state.boss);
+      }
+
+      this.drawDrones(radius, state.drones);
+      this.drawTorpedoes(radius, state.torpedoes);
+      this.drawTurretBeams(radius, state.turretBeams);
+    }
+
     this.drawParticles(radius, state.particles);
 
-    // Station core marker
-    this.drawStationCore(radius);
-
-    // Cursor targeting reticle (only during active gameplay)
-    if (!state.isIdleDemo && state.cursor.active) {
-      this.drawCursorReticle(radius, state.cursor, state.activeAbility, state.blastRadius);
+    if (!state.raidState) {
+      this.drawStationCore(radius, state.turretRange, state.hasShield, state.shieldActive);
     }
 
-    // Floating text callouts
-    this.drawCallouts(radius, state.callouts);
+    if (!state.isIdleDemo && state.cursor.active) {
+      this.drawCursorReticle(
+        radius,
+        state.cursor,
+        state.activeAbility,
+        state.pingRadius,
+        state.blastRadius,
+        state.lureRadius,
+        state.buoyRadius,
+        state.raidState
+      );
+    }
 
+    this.drawCallouts(radius, state.callouts);
     ctx.restore();
 
-    // Outer bezel rim (phosphor halo + crisp core)
+    // Outer bezel rim
     ctx.save();
-    ctx.strokeStyle = 'rgba(51, 255, 136, 0.22)';
+    ctx.strokeStyle = state.raidState
+      ? 'rgba(255, 59, 59, 0.28)'
+      : state.overclockActive
+      ? 'rgba(255, 176, 0, 0.28)'
+      : 'rgba(51, 255, 136, 0.22)';
     ctx.lineWidth = 6;
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, Math.PI * 2);
     ctx.stroke();
 
-    ctx.strokeStyle = 'rgba(51, 255, 136, 0.72)';
+    ctx.strokeStyle = state.raidState
+      ? 'rgba(255, 59, 59, 0.78)'
+      : state.overclockActive
+      ? 'rgba(255, 176, 0, 0.85)'
+      : 'rgba(51, 255, 136, 0.72)';
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.arc(0, 0, radius, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
 
-    // Hull breach crimson screen flash
+    if (!state.isIdleDemo && !state.raidState) {
+      this.drawThreatPerimeterTicks(radius, state.blips, state.boss);
+    }
+
     if (state.hullFlashAlpha > 0.01) {
       ctx.save();
       ctx.fillStyle = `rgba(255, 59, 59, ${state.hullFlashAlpha * 0.28})`;
@@ -275,9 +315,75 @@ export class RadarRenderer {
     ctx.restore();
   }
 
-  private drawGrid(ctx: CanvasRenderingContext2D, radius: number): void {
+  private drawThreatPerimeterTicks(
+    radius: number,
+    blips: RadarBlip[],
+    boss: BossEntity | null
+  ): void {
+    const { ctx } = this;
+    const drawTick = (x: number, y: number, color: string) => {
+      const ang = Math.atan2(y, x);
+      const rOuter = radius + 8;
+      const rInner = radius + 2;
+      const spread = 0.045;
+      ctx.save();
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(ang) * rInner, Math.sin(ang) * rInner);
+      ctx.lineTo(Math.cos(ang - spread) * rOuter, Math.sin(ang - spread) * rOuter);
+      ctx.lineTo(Math.cos(ang + spread) * rOuter, Math.sin(ang + spread) * rOuter);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
 
-    // 4 concentric range rings
+    for (const blip of blips) {
+      if (!blip.dying && blip.telegraphTimer > 0 && ENTITY_BLUEPRINTS[blip.archetype].hullDamage > 0) {
+        drawTick(blip.x, blip.y, HOSTILE_CRIMSON);
+      }
+    }
+    if (boss && !boss.dying && boss.pendingAction !== null) {
+      drawTick(boss.x, boss.y, UNKNOWN_COLOR);
+    }
+  }
+
+  private drawBlindSpot(radius: number, blindSpot: SectorBlindSpot): void {
+    const { ctx } = this;
+    const startRad = ((blindSpot.centerBearingDeg - blindSpot.halfSpanDeg - 90) * Math.PI) / 180;
+    const endRad = ((blindSpot.centerBearingDeg + blindSpot.halfSpanDeg - 90) * Math.PI) / 180;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(255, 140, 36, 0.08)';
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.arc(0, 0, radius, startRad, endRad);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(255, 140, 36, 0.36)';
+    ctx.lineWidth = 1.2;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(startRad) * radius, Math.sin(startRad) * radius);
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(endRad) * radius, Math.sin(endRad) * radius);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    const midRad = ((blindSpot.centerBearingDeg - 90) * Math.PI) / 180;
+    ctx.fillStyle = 'rgba(255, 140, 36, 0.68)';
+    ctx.font = '10px "Share Tech Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      blindSpot.label,
+      Math.cos(midRad) * radius * 0.78,
+      Math.sin(midRad) * radius * 0.78
+    );
+    ctx.restore();
+  }
+
+  private drawGrid(ctx: CanvasRenderingContext2D, radius: number): void {
     const ringRatios = [0.25, 0.5, 0.75, 1.0];
     ctx.save();
     ctx.font = '11px "Share Tech Mono", "IBM Plex Mono", monospace';
@@ -287,17 +393,13 @@ export class RadarRenderer {
       const r = radius * ratio;
       ctx.strokeStyle =
         idx === 3 ? 'rgba(51, 255, 136, 0.42)' : 'rgba(51, 255, 136, 0.18)';
-      ctx.lineWidth = idx === 0 ? 1 : 1;
-      if (idx === 0) {
-        ctx.setLineDash([4, 4]);
-      } else {
-        ctx.setLineDash([]);
-      }
+      ctx.lineWidth = 1;
+      if (idx === 0) ctx.setLineDash([4, 4]);
+      else ctx.setLineDash([]);
       ctx.beginPath();
       ctx.arc(0, 0, r, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Range distance label along East-Northeast radial
       if (idx < 3) {
         const km = (RADAR_MAX_KM * ratio).toFixed(2);
         ctx.fillStyle = 'rgba(51, 255, 136, 0.45)';
@@ -306,7 +408,6 @@ export class RadarRenderer {
     });
     ctx.setLineDash([]);
 
-    // Crosshair axes (0/180 and 90/270) + faint diagonals
     ctx.strokeStyle = 'rgba(51, 255, 136, 0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -321,7 +422,6 @@ export class RadarRenderer {
     ctx.lineTo(-diag, diag);
     ctx.stroke();
 
-    // Degree tick marks (every 5°) and cardinal/30° labels
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     for (let deg = 0; deg < 360; deg += 5) {
@@ -350,20 +450,27 @@ export class RadarRenderer {
           deg === 0
             ? 'bold 12px "Share Tech Mono", monospace'
             : '11px "Share Tech Mono", monospace';
-        const label = `${deg.toString().padStart(3, '0')}°`;
-        ctx.fillText(label, lx, ly);
+        ctx.fillText(`${deg.toString().padStart(3, '0')}°`, lx, ly);
       }
     }
 
     ctx.restore();
   }
 
-  private drawSweep(radius: number, sweepDeg: number): void {
+  private drawSweep(radius: number, sweepDeg: number, overclockActive: boolean): void {
     const { ctx } = this;
     const headRad = ((sweepDeg - 90) * Math.PI) / 180;
     ctx.save();
     ctx.rotate(headRad);
     ctx.drawImage(this.sweepCacheCanvas, -radius, -radius, radius * 2, radius * 2);
+    if (overclockActive) {
+      ctx.strokeStyle = UNKNOWN_COLOR;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.lineTo(radius, 0);
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -373,10 +480,9 @@ export class RadarRenderer {
       const px = lure.x * radius;
       const py = lure.y * radius;
       const lifeRatio = Math.max(0, lure.ttl / lure.maxTtl);
-      const pulse = (lure.pulsePhase % 1);
+      const pulse = lure.pulsePhase % 1;
 
       ctx.save();
-      // Attract zone dashed ring
       ctx.strokeStyle = `rgba(0, 229, 255, ${0.18 * lifeRatio})`;
       ctx.lineWidth = 1;
       ctx.setLineDash([5, 5]);
@@ -385,14 +491,12 @@ export class RadarRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Expanding harmonic pulse ring
       ctx.strokeStyle = `rgba(0, 229, 255, ${(1 - pulse) * 0.75 * lifeRatio})`;
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.arc(px, py, (0.02 + pulse * 0.08) * radius, 0, Math.PI * 2);
       ctx.stroke();
 
-      // Core beacon icon
       ctx.fillStyle = CYAN_PULSE;
       ctx.beginPath();
       ctx.arc(px, py, 4.5, 0, Math.PI * 2);
@@ -401,6 +505,49 @@ export class RadarRenderer {
       ctx.fillStyle = CYAN_PULSE;
       ctx.font = '10px "Share Tech Mono", monospace';
       ctx.fillText(`LURE ${lure.ttl.toFixed(1)}S`, px + 8, py - 6);
+      ctx.restore();
+    }
+  }
+
+  private drawBuoys(radius: number, buoys: SonarBuoy[]): void {
+    const { ctx } = this;
+    for (const buoy of buoys) {
+      const px = buoy.x * radius;
+      const py = buoy.y * radius;
+      const lifeRatio = Math.max(0, buoy.ttl / buoy.maxTtl);
+      const pulse = buoy.pulsePhase % 1;
+
+      ctx.save();
+      ctx.fillStyle = `rgba(0, 229, 255, ${0.05 * lifeRatio})`;
+      ctx.beginPath();
+      ctx.arc(px, py, buoy.revealRadius * radius, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.strokeStyle = `rgba(0, 229, 255, ${0.42 * lifeRatio})`;
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(px, py, buoy.revealRadius * radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.strokeStyle = `rgba(51, 255, 136, ${(1 - pulse) * 0.65 * lifeRatio})`;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(px, py, (0.03 + pulse * buoy.revealRadius * 0.7) * radius, 0, Math.PI * 2);
+      ctx.stroke();
+
+      ctx.fillStyle = PHOSPHOR_GREEN;
+      ctx.strokeStyle = CYAN_PULSE;
+      ctx.lineWidth = 1.5;
+      ctx.beginPath();
+      ctx.rect(px - 3.5, py - 3.5, 7, 7);
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = CYAN_PULSE;
+      ctx.font = '10px "Share Tech Mono", monospace';
+      ctx.fillText(`BUOY ${Math.ceil(buoy.ttl)}S`, px + 8, py - 6);
       ctx.restore();
     }
   }
@@ -443,13 +590,17 @@ export class RadarRenderer {
       const px = blip.x * radius;
       const py = blip.y * radius;
       const bp = ENTITY_BLUEPRINTS[blip.archetype];
-      const baseColor = blip.identified ? bp.color : UNKNOWN_COLOR;
-      const drawAlpha = blip.dying
-        ? Math.max(0, blip.dyingTimer / 0.35)
-        : blip.alpha;
+
+      // Mimic spoofs Friendly green until exposed!
+      const isSpoofingFriendly = blip.archetype === 'MIMIC' && !blip.mimicExposed;
+      const baseColor = !blip.identified
+        ? UNKNOWN_COLOR
+        : isSpoofingFriendly
+        ? PHOSPHOR_GREEN
+        : bp.color;
+      const drawAlpha = blip.dying ? Math.max(0, blip.dyingTimer / 0.35) : blip.alpha;
 
       ctx.save();
-      // Draw velocity trail breadcrumbs
       for (let i = 0; i < blip.trail.length; i++) {
         const pt = blip.trail[i];
         const ratio = (i + 1) / (blip.trail.length + 1);
@@ -465,7 +616,6 @@ export class RadarRenderer {
       ctx.strokeStyle = color;
       ctx.fillStyle = color;
 
-      // Threat impact telegraph ring when close to station
       if (!blip.dying && blip.telegraphTimer > 0 && bp.hullDamage > 0) {
         const pulse = (Math.sin(blip.age * 16) + 1) * 0.5;
         ctx.save();
@@ -478,8 +628,18 @@ export class RadarRenderer {
         ctx.restore();
       }
 
+      if (blip.stunTimer && blip.stunTimer > 0 && !blip.dying) {
+        ctx.save();
+        ctx.strokeStyle = CYAN_PULSE;
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([2, 2]);
+        ctx.beginPath();
+        ctx.arc(px, py, 11, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+
       if (!blip.identified) {
-        // Unknown Amber Diamond
         const s = 6.5;
         ctx.lineWidth = 1.8;
         ctx.beginPath();
@@ -496,12 +656,79 @@ export class RadarRenderer {
         ctx.fill();
 
         if (drawAlpha > 0.32) {
-          ctx.shadowBlur = 0;
           ctx.font = 'bold 11px "Share Tech Mono", monospace';
           ctx.fillText('?', px + 9, py - 6);
         }
+      } else if (isSpoofingFriendly || blip.archetype === 'FRIENDLY') {
+        if (isSpoofingFriendly && (blip.mimicPingCount ?? 0) === 1 && Math.sin(blip.age * 14) > 0) {
+          ctx.save();
+          ctx.strokeStyle = UNKNOWN_COLOR;
+          ctx.globalAlpha = drawAlpha * 0.55;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(px, py, 9.5, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(px, py, 6, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(px, py, 2.4, 0, Math.PI * 2);
+        ctx.fill();
+
+        if (drawAlpha > 0.25) {
+          ctx.font = '10px "Share Tech Mono", monospace';
+          ctx.fillText(isSpoofingFriendly ? 'FRIENDLY?' : 'FRIENDLY', px + 10, py - 4);
+        }
+      } else if (blip.archetype === 'MIMIC') {
+        // Jagged Violet Star
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let k = 0; k < 8; k++) {
+          const a = (k * Math.PI) / 4 + blip.age * 2;
+          const r = k % 2 === 0 ? 8.5 : 4;
+          const vx = px + Math.cos(a) * r;
+          const vy = py + Math.sin(a) * r;
+          if (k === 0) ctx.moveTo(vx, vy);
+          else ctx.lineTo(vx, vy);
+        }
+        ctx.closePath();
+        ctx.stroke();
+        if (drawAlpha > 0.25) {
+          ctx.font = 'bold 10px "Share Tech Mono", monospace';
+          ctx.fillStyle = MIMIC_VIOLET;
+          ctx.fillText(`MIMIC [${blip.hp}/${blip.maxHp}]`, px + 11, py - 5);
+        }
+      } else if (blip.archetype === 'MINE_LAYER') {
+        ctx.lineWidth = 2;
+        ctx.strokeRect(px - 7, py - 7, 14, 14);
+        ctx.beginPath();
+        ctx.arc(px, py, 3, 0, Math.PI * 2);
+        ctx.fill();
+        if (drawAlpha > 0.25) {
+          ctx.font = '10px "Share Tech Mono", monospace';
+          ctx.fillText(`DRIFTER [${blip.hp}/${blip.maxHp}]`, px + 11, py - 5);
+        }
+      } else if (blip.archetype === 'MINE') {
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(px, py, 4.2, 0, Math.PI * 2);
+        ctx.stroke();
+        for (let k = 0; k < 4; k++) {
+          const a = (k * Math.PI) / 2 + Math.PI / 4;
+          ctx.beginPath();
+          ctx.moveTo(px + Math.cos(a) * 4, py + Math.sin(a) * 4);
+          ctx.lineTo(px + Math.cos(a) * 7.5, py + Math.sin(a) * 7.5);
+          ctx.stroke();
+        }
+        if (drawAlpha > 0.35) {
+          ctx.font = '9px "Share Tech Mono", monospace';
+          ctx.fillStyle = HAZARD_ORANGE;
+          ctx.fillText('MINE', px + 9, py - 4);
+        }
       } else if (blip.archetype === 'LEVIATHAN') {
-        // Heavy Armored Hexagonal Silhouette + HP Pips
         const s = 9;
         ctx.lineWidth = 2.2;
         ctx.beginPath();
@@ -520,12 +747,10 @@ export class RadarRenderer {
         ctx.fill();
 
         if (drawAlpha > 0.25) {
-          ctx.shadowBlur = 0;
           ctx.font = '10px "Share Tech Mono", monospace';
           ctx.fillText(`HOSTILE · LEVIATHAN [${blip.hp}/${blip.maxHp}]`, px + 12, py - 5);
         }
       } else if (blip.archetype === 'STALKER') {
-        // Sharp Directional Triangle Dart
         const rad = ((blip.headingDeg - 90) * Math.PI) / 180;
         ctx.save();
         ctx.translate(px, py);
@@ -541,13 +766,11 @@ export class RadarRenderer {
         ctx.restore();
 
         if (drawAlpha > 0.25) {
-          ctx.shadowBlur = 0;
           ctx.font = '10px "Share Tech Mono", monospace';
           const tag = blip.pingBoostTimer > 0 ? 'HOSTILE · STALKER!' : 'HOSTILE · STALKER';
           ctx.fillText(tag, px + 11, py - 5);
         }
       } else if (blip.archetype === 'DECOY') {
-        // Ghostly Echo Dashed Circle
         ctx.lineWidth = 1.4;
         ctx.setLineDash([3, 3]);
         ctx.beginPath();
@@ -556,24 +779,8 @@ export class RadarRenderer {
         ctx.setLineDash([]);
 
         if (drawAlpha > 0.25) {
-          ctx.shadowBlur = 0;
           ctx.font = '10px "Share Tech Mono", monospace';
           ctx.fillText('DECOY ECHO', px + 10, py - 4);
-        }
-      } else {
-        // FRIENDLY Supply Drone / Whale Pod
-        ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.arc(px, py, 6, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.beginPath();
-        ctx.arc(px, py, 2.4, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (drawAlpha > 0.25) {
-          ctx.shadowBlur = 0;
-          ctx.font = '10px "Share Tech Mono", monospace';
-          ctx.fillText('FRIENDLY', px + 10, py - 4);
         }
       }
 
@@ -669,7 +876,6 @@ export class RadarRenderer {
     }
 
     if (drawAlpha > 0.22) {
-      ctx.shadowBlur = 0;
       ctx.font = 'bold 11px "Share Tech Mono", monospace';
       const label = boss.shielded
         ? `${boss.name} [SHIELDED - PING/LURE]`
@@ -690,7 +896,6 @@ export class RadarRenderer {
       const ty = drone.targetY * radius;
 
       ctx.save();
-      // Target coordinate reticle
       ctx.strokeStyle = 'rgba(255, 59, 59, 0.55)';
       ctx.lineWidth = 1;
       ctx.setLineDash([3, 3]);
@@ -699,7 +904,6 @@ export class RadarRenderer {
       ctx.stroke();
       ctx.setLineDash([]);
 
-      // Crosshair at target
       ctx.beginPath();
       ctx.moveTo(tx - 5, ty);
       ctx.lineTo(tx + 5, ty);
@@ -707,7 +911,6 @@ export class RadarRenderer {
       ctx.lineTo(tx, ty + 5);
       ctx.stroke();
 
-      // Drone exhaust trail
       if (drone.trail.length > 1) {
         ctx.strokeStyle = 'rgba(0, 229, 255, 0.72)';
         ctx.lineWidth = 2;
@@ -720,13 +923,237 @@ export class RadarRenderer {
         ctx.stroke();
       }
 
-      // Vector warhead body
       ctx.fillStyle = '#ffffff';
       ctx.beginPath();
       ctx.arc(px, py, 3.6, 0, Math.PI * 2);
       ctx.fill();
       ctx.restore();
     }
+  }
+
+  private drawTorpedoes(radius: number, torpedoes: RailTorpedo[]): void {
+    const { ctx } = this;
+    for (const torp of torpedoes) {
+      const px = torp.x * radius;
+      const py = torp.y * radius;
+      ctx.save();
+      if (torp.trail.length > 1) {
+        ctx.strokeStyle = 'rgba(255, 176, 0, 0.8)';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        torp.trail.forEach((pt, idx) => {
+          if (idx === 0) ctx.moveTo(pt.x * radius, pt.y * radius);
+          else ctx.lineTo(pt.x * radius, pt.y * radius);
+        });
+        ctx.lineTo(px, py);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(px, py, 4.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  private drawTurretBeams(radius: number, beams: TurretBeam[]): void {
+    const { ctx } = this;
+    for (const b of beams) {
+      const ratio = Math.max(0, b.ttl / b.maxTtl);
+      ctx.save();
+      ctx.globalAlpha = ratio;
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(b.fromX * radius, b.fromY * radius);
+      ctx.lineTo(b.toX * radius, b.toY * radius);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  private drawRaidArena(radius: number, raid: RaidStateSnapshot): void {
+    const { ctx } = this;
+
+    // 1. Target / Defender Base at center
+    this.drawStationCore(
+      radius,
+      raid.defenderBase.turretRange,
+      raid.defenderBase.maxShield > 0,
+      raid.defenderBase.shield > 0 && raid.defenderBase.shieldBrokenTimer <= 0
+    );
+
+    ctx.save();
+    ctx.font = 'bold 11px "Share Tech Mono", monospace';
+    ctx.fillStyle = raid.role === 'ATTACKER' ? HOSTILE_CRIMSON : PHOSPHOR_GREEN;
+    ctx.textAlign = 'center';
+    ctx.fillText(
+      `${raid.defenderCallsign} BASE [${Math.ceil(raid.defenderBase.hp)}/${raid.defenderBase.maxHp}]`,
+      0,
+      26
+    );
+    ctx.restore();
+
+    // 2. Pings
+    for (const p of raid.pings) {
+      ctx.save();
+      ctx.strokeStyle = p.color;
+      ctx.globalAlpha = Math.max(0, p.alpha);
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(p.x * radius, p.y * radius, p.radius * radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 3. Drones & Buoys
+    for (const d of raid.drones) {
+      const px = d.x * radius;
+      const py = d.y * radius;
+      ctx.save();
+      if (d.kind === 'SONAR_BUOY') {
+        ctx.fillStyle = 'rgba(0, 229, 255, 0.05)';
+        ctx.beginPath();
+        ctx.arc(px, py, 0.24 * radius, 0, Math.PI * 2);
+        ctx.fill();
+
+        ctx.strokeStyle = CYAN_PULSE;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(px, py, 0.24 * radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+        ctx.fillStyle = CYAN_PULSE;
+        ctx.fillRect(px - 4, py - 4, 8, 8);
+        ctx.font = '9px "Share Tech Mono", monospace';
+        ctx.fillText('BUOY', px + 7, py - 4);
+      } else {
+        const ang = Math.atan2(-d.y, -d.x);
+        ctx.translate(px, py);
+        ctx.rotate(ang);
+        ctx.fillStyle = HOSTILE_CRIMSON;
+        ctx.beginPath();
+        ctx.moveTo(7, 0);
+        ctx.lineTo(-5, -4.5);
+        ctx.lineTo(-3, 0);
+        ctx.lineTo(-5, 4.5);
+        ctx.closePath();
+        ctx.fill();
+        ctx.rotate(-ang);
+        ctx.font = '9px "Share Tech Mono", monospace';
+        ctx.fillText(`DRONE [${Math.ceil(d.hp)}]`, 8, -4);
+      }
+      ctx.restore();
+    }
+
+    // 4. Projectiles
+    for (const pr of raid.projectiles) {
+      const px = pr.x * radius;
+      const py = pr.y * radius;
+      const pColor =
+        pr.owner === 'ATTACKER'
+          ? UNKNOWN_COLOR
+          : pr.kind === 'TURRET_BOLT'
+          ? PHOSPHOR_GREEN
+          : CYAN_PULSE;
+
+      ctx.save();
+      const spd = Math.hypot(pr.vx, pr.vy);
+      if (spd > 0.01 && (pr.kind === 'TORPEDO' || pr.kind === 'TURRET_BOLT')) {
+        const ux = pr.vx / spd;
+        const uy = pr.vy / spd;
+        const tailLen = pr.kind === 'TORPEDO' ? 22 : 14;
+        ctx.strokeStyle = pColor;
+        ctx.globalAlpha = 0.65;
+        ctx.lineWidth = pr.kind === 'TORPEDO' ? 3 : 2;
+        ctx.beginPath();
+        ctx.moveTo(px - ux * tailLen, py - uy * tailLen);
+        ctx.lineTo(px, py);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+      }
+
+      ctx.fillStyle = '#ffffff';
+      ctx.strokeStyle = pColor;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(px, py, pr.kind === 'TORPEDO' ? 4 : 3.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+
+      if (pr.kind === 'INTERCEPTOR') {
+        ctx.strokeStyle = 'rgba(0, 229, 255, 0.45)';
+        ctx.setLineDash([3, 3]);
+        ctx.beginPath();
+        ctx.arc(pr.targetX * radius, pr.targetY * radius, pr.blastRadius * radius, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // 5. Attacker Raider Sub
+    const sub = raid.attackerSub;
+    const sx = sub.x * radius;
+    const sy = sub.y * radius;
+    const isVisibleToDefender =
+      raid.role === 'ATTACKER' || sub.revealedTimer > 0 || Math.hypot(sub.x, sub.y) < 0.35;
+    const subAlpha = isVisibleToDefender ? 1.0 : 0.24;
+
+    ctx.save();
+    ctx.globalAlpha = subAlpha;
+    if (sub.overclockTimer > 0) {
+      ctx.strokeStyle = UNKNOWN_COLOR;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(sx, sy, 18, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    if (sub.shield > 0) {
+      ctx.strokeStyle = CYAN_PULSE;
+      ctx.lineWidth = 1.6;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 15, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+    const rad = ((sub.headingDeg - 90) * Math.PI) / 180;
+    ctx.translate(sx, sy);
+    ctx.rotate(rad);
+
+    // Subtle cavitation wake behind sub
+    ctx.strokeStyle = raid.role === 'ATTACKER' ? 'rgba(255, 176, 0, 0.45)' : 'rgba(255, 59, 59, 0.45)';
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(-7, -3);
+    ctx.lineTo(-16, -5);
+    ctx.moveTo(-7, 3);
+    ctx.lineTo(-16, 5);
+    ctx.stroke();
+
+    ctx.fillStyle = raid.role === 'ATTACKER' ? UNKNOWN_COLOR : HOSTILE_CRIMSON;
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(11, 0);
+    ctx.lineTo(-8, -7);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-8, 7);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = subAlpha;
+    ctx.font = 'bold 10px "Share Tech Mono", monospace';
+    ctx.fillStyle = raid.role === 'ATTACKER' ? UNKNOWN_COLOR : HOSTILE_CRIMSON;
+    ctx.fillText(
+      `${raid.attackerCallsign} [${Math.ceil(sub.hp)}/${sub.maxHp}]${sub.revealedTimer > 0 ? ' · LOCKED' : ''}`,
+      sx + 14,
+      sy - 8
+    );
+    ctx.restore();
   }
 
   private drawParticles(radius: number, particles: PooledParticle[]): void {
@@ -744,19 +1171,40 @@ export class RadarRenderer {
     ctx.restore();
   }
 
-  private drawStationCore(radius: number): void {
+  private drawStationCore(
+    radius: number,
+    turretRange: number,
+    hasShield: boolean,
+    shieldActive: boolean
+  ): void {
     const { ctx } = this;
     const coreR = STATION_IMPACT_RADIUS * radius;
     ctx.save();
 
-    // Inner breach boundary
+    if (turretRange > 0) {
+      ctx.strokeStyle = 'rgba(51, 255, 136, 0.22)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 4]);
+      ctx.beginPath();
+      ctx.arc(0, 0, turretRange * radius, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    if (hasShield && shieldActive) {
+      ctx.strokeStyle = 'rgba(0, 229, 255, 0.65)';
+      ctx.lineWidth = 2.2;
+      ctx.beginPath();
+      ctx.arc(0, 0, (STATION_IMPACT_RADIUS + 0.025) * radius, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
     ctx.strokeStyle = 'rgba(51, 255, 136, 0.45)';
     ctx.lineWidth = 1.2;
     ctx.beginPath();
     ctx.arc(0, 0, coreR, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Station hexagon core
     ctx.fillStyle = PHOSPHOR_GREEN;
     ctx.beginPath();
     for (let k = 0; k < 6; k++) {
@@ -775,7 +1223,11 @@ export class RadarRenderer {
     radius: number,
     cursor: CursorTelemetry,
     ability: AbilityMode,
-    blastRadius: number
+    pingRadius: number,
+    blastRadius: number,
+    lureRadius: number,
+    buoyRadius: number,
+    raidState: RaidStateSnapshot | null = null
   ): void {
     const { ctx } = this;
     const dist = Math.hypot(cursor.x, cursor.y);
@@ -784,27 +1236,52 @@ export class RadarRenderer {
     const px = cursor.x * radius;
     const py = cursor.y * radius;
 
-    let previewR = SONAR_PING_RADIUS * radius;
+    let previewR = pingRadius * radius;
     let color = CYAN_PULSE;
     if (ability === 'INTERCEPTOR') {
       previewR = blastRadius * radius;
       color = HOSTILE_CRIMSON;
     } else if (ability === 'LURE') {
-      previewR = 0.45 * radius;
+      previewR = lureRadius * radius;
       color = PHOSPHOR_GREEN;
+    } else if (ability === 'BUOY') {
+      previewR = buoyRadius * radius;
+      color = CYAN_PULSE;
+    } else if (ability === 'TORPEDO') {
+      previewR = 0.05 * radius;
+      color = UNKNOWN_COLOR;
     }
 
     ctx.save();
-    ctx.strokeStyle = color;
-    ctx.globalAlpha = 0.28;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([4, 4]);
-    ctx.beginPath();
-    ctx.arc(px, py, previewR, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.setLineDash([]);
+    if (ability === 'TORPEDO') {
+      const ox = raidState?.role === 'ATTACKER' ? raidState.attackerSub.x * radius : 0;
+      const oy = raidState?.role === 'ATTACKER' ? raidState.attackerSub.y * radius : 0;
+      const dx = px - ox;
+      const dy = py - oy;
+      const len = Math.hypot(dx, dy);
+      if (len > 4) {
+        ctx.strokeStyle = UNKNOWN_COLOR;
+        ctx.globalAlpha = 0.42;
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([6, 4]);
+        ctx.beginPath();
+        ctx.moveTo(ox, oy);
+        ctx.lineTo(ox + (dx / len) * radius * 1.4, oy + (dy / len) * radius * 1.4);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+    } else {
+      ctx.strokeStyle = color;
+      ctx.globalAlpha = 0.28;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.beginPath();
+      ctx.arc(px, py, previewR, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
-    // Crisp center aim cross
+    ctx.strokeStyle = color;
     ctx.globalAlpha = 0.85;
     ctx.beginPath();
     ctx.moveTo(px - 8, py);

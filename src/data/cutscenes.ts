@@ -26,14 +26,14 @@ export const PROLOGUE_CUTSCENE: CutsceneSequence = {
     {
       speaker: 'HYDROPHONE ARRAY',
       location: 'SECTOR NORTH · PASSIVE SWEEP',
-      text: 'Unknown contacts are rising out of the basalt ridge. Between sweeps they vanish into the dark, and thermocline ghosts are mimicking real hulls.',
+      text: 'Unknown contacts are rising out of the basalt ridge. Between sweeps they vanish into the dark, and Sleeper Mimics and thermocline ghosts are mimicking real hulls.',
       tone: 'cyan',
       visualType: 'sonar_contact',
     },
     {
       speaker: 'WATCH COMMANDER NOTE',
       location: 'CONSOLE MANUAL · STANDBY',
-      text: 'Ping every unknown diamond before you fire. Spare the supply sleds crossing the corridor, hold the hull together for seven shifts, and survive until rescue arrives.',
+      text: 'Ping every unknown diamond before you fire. Refit your tools, base turret, and special abilities between watches—or challenge nearby stations on your Wi-Fi.',
       tone: 'green',
       visualType: 'defense_console',
     },
@@ -96,7 +96,7 @@ export const DAWN_VICTORY_CUTSCENE: CutsceneSequence = {
     {
       speaker: 'STATION LOG ARCHIVE',
       location: 'WATCH COMPLETE',
-      text: 'Hull locks sealed and rescue crew aboard. All seven night watches survived—logging final salvage and combat telemetry now.',
+      text: 'Hull locks sealed and rescue crew aboard. Endless Abyss mode and full refit records remain unlocked for future deployments.',
       tone: 'cyan',
       visualType: 'dawn_rescue',
     },
@@ -113,35 +113,70 @@ export interface TutorialStep {
 
 export const TUTORIAL_STEPS: TutorialStep[] = [
   {
-    code: '01 · TRACK',
-    title: 'SWEEP & PERSISTENCE',
-    actionHint: 'WATCH THE GREEN SWEEP BEAM',
+    code: '01 · TRACK & PING',
+    title: 'SWEEP, MIMICS & BLIND ZONES',
+    actionHint: 'L-CLICK · KEY [1] · -20 ENERGY',
     description:
-      'Contacts only flash bright when the rotating sonar beam crosses them, then fade to dim ghosts over 3.5 seconds. Track their heading mentally between sweeps.',
+      'Amber (?) diamonds fade between sweeps (and faster inside Thermal Blind Zones). Ping to reveal identities—double-ping suspicious inward "Friendlies" to expose Sleeper Mimics.',
     accent: '#33ff88',
   },
   {
-    code: '02 · IDENTIFY',
-    title: 'ACTIVE SONAR PING',
-    actionHint: 'LEFT-CLICK RADAR  ·  KEY [1]  ·  -20 ENERGY',
+    code: '02 · INTERCEPT',
+    title: 'DRONES, TORPEDOES & BUOYS',
+    actionHint: 'R-CLICK / SPACE · KEYS [2] [4] [5]',
     description:
-      'Amber (?) diamonds can be Hostiles, harmless Echo Decoys (which fizzle at the inner 25% ring), or Friendly pods. Ping first to reveal true identities!',
-    accent: '#00e5ff',
-  },
-  {
-    code: '03 · DESTROY',
-    title: 'INTERCEPTOR DRONES',
-    actionHint: 'RIGHT-CLICK OR SPACE  ·  KEY [2]  ·  -35 ENERGY',
-    description:
-      'Launch guided blast drones at confirmed red Hostiles. Stalkers die in 1 hit; heavy Leviathans take 2 hits (or Tier 2+ warheads). Never hit green Friendlies!',
+      'Blast confirmed red Hostiles and orange Mines with Interceptors [2]. Buy Sonar Buoys [4] to light up blind spots and Rail Torpedoes [5] to pierce whole lines of threats.',
     accent: '#ff3b3b',
   },
   {
-    code: '04 · COUNTER',
-    title: 'ACOUSTIC LURES & BOSSES',
-    actionHint: 'PRESS [Q] OR KEY [3]  ·  -30 ENERGY',
+    code: '03 · ARMORY & SPECIALS',
+    title: 'TOOL, BASE & RADAR UPGRADES',
+    actionHint: 'KEYS [E] EMP · [F] OVERCLOCK · [R] SEAL',
     description:
-      'Drop Acoustic Lures to pull fast Stalkers away from your station. In Boss fights (Shifts 4 & 7), use Sonar Ping or Lures to shatter Boss shields before firing.',
+      'Spend Salvage Credits in the Armory to boost tool range, warhead damage, radar clarity, Base Shield, and your Auto Point-Defense Turret, or unlock special abilities.',
+    accent: '#00e5ff',
+  },
+  {
+    code: '04 · WI-FI RAID',
+    title: 'RAID NEARBY WI-FI STATIONS',
+    actionHint: 'WI-FI RAID CONSOLE · WASD + CLICK',
+    description:
+      'Anyone playing on the same Wi-Fi (or Sector Frequency) appears in the Wi-Fi Raid Console. Launch live raids to shoot their base with your upgraded arsenal—or defend your own!',
+    accent: '#ffb000',
+  },
+];
+
+export const XBOX_TUTORIAL_STEPS: TutorialStep[] = [
+  {
+    code: '01 · AIM & TRACK',
+    title: 'ANALOG RADAR & SLEEPER MIMICS',
+    actionHint: 'RS OR LS AIM · PRESS X TO PING (-20E)',
+    description:
+      'Steer your radar crosshair smoothly with Right Stick (or Left Stick in Watch mode). Press X anytime to fire a Sonar Ping—double-ping suspicious inward "Friendlies" to unmask Mimics.',
+    accent: '#00e5ff',
+  },
+  {
+    code: '02 · INTERCEPT & FIRE',
+    title: 'TRIGGERS, QUICK TOOLS & CYCLING',
+    actionHint: 'LT INTERCEPTOR · RT/A FIRE TOOL · LB/RB CYCLE',
+    description:
+      'Pull LT to launch an Interceptor Drone at your reticle, or pull RT / press A to fire your selected Active Tool. Tap LB or RB anytime to cycle between unlocked tools.',
+    accent: '#ff3b3b',
+  },
+  {
+    code: '03 · LURES, BUOYS & RAILGUN',
+    title: 'TACTICAL GADGETS & SPECIALS',
+    actionHint: 'B LURE · Y TORPEDO · D-DOWN BUOY · D-PAD SPECIALS',
+    description:
+      'Press B for Acoustic Lure, D-Pad Down for Sonar Buoy, and Y for Rail Torpedo. Trigger Specials instantly with D-Pad Left (EMP), D-Pad Up (Overclock), and D-Pad Right (Nanite Seal).',
+    accent: '#33ff88',
+  },
+  {
+    code: '04 · WI-FI TWIN-STICK RAID',
+    title: 'TWIN-STICK SUBMARINE RAIDS',
+    actionHint: 'LS STEER SUB · RS AIM · RT SHOOT · B RAID DRONE',
+    description:
+      'During a Wi-Fi Raid as Attacker, steer your Raider Sub with Left Stick while aiming your Rail Torpedo & Pings with Right Stick. In menus, use D-Pad/LS to move, A to select, B for back, and LB/RB for tabs.',
     accent: '#ffb000',
   },
 ];

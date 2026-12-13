@@ -1,4 +1,4 @@
-import type { ShiftDefinition } from '../types/game';
+import type { ShiftContract, ShiftDefinition } from '../types/game';
 
 export const SHIFTS: ShiftDefinition[] = [
   {
@@ -17,6 +17,9 @@ export const SHIFTS: ShiftDefinition[] = [
       DECOY: 0.27,
       FRIENDLY: 0.25,
       LEVIATHAN: 0,
+      MIMIC: 0,
+      MINE_LAYER: 0,
+      MINE: 0,
     },
     scriptedEvents: [
       { timeSec: 2, archetype: 'STALKER', count: 1, bearingDeg: 35 },
@@ -25,7 +28,7 @@ export const SHIFTS: ShiftDefinition[] = [
       { timeSec: 44, archetype: 'STALKER', count: 2, bearingDeg: 210 },
       { timeSec: 60, archetype: 'STALKER', count: 1, bearingDeg: 315 },
     ],
-    completionBonus: 60,
+    completionBonus: 75,
   },
   {
     shiftNumber: 2,
@@ -33,25 +36,28 @@ export const SHIFTS: ShiftDefinition[] = [
     durationSec: 80,
     transmissionLog: [
       'WATCH LOG 02 // THERMAL LAYER — Warm brine plumes are bending our passive sonar returns.',
-      'Expect false echoes drifting toward the inner perimeter alongside faster hunting packs.',
-      'Conserve reactor capacitors by letting decoys fizzle at the 25% ring.',
+      'Bio-acoustic Sleeper Mimics have been spotted impersonating Friendly sleds on initial pings.',
+      'Double-ping any suspicious inward-drifting "Friendly" before trusting its bearing.',
     ],
-    threatBrief: 'Increased Echo Decoys and dual Stalker flanks.',
+    threatBrief: 'Echo Decoys, Stalker flanks, and initial Sleeper Mimic sightings.',
     spawnIntervalSec: 6.0,
     weights: {
-      STALKER: 0.45,
-      DECOY: 0.3,
-      FRIENDLY: 0.2,
-      LEVIATHAN: 0.05,
+      STALKER: 0.4,
+      DECOY: 0.26,
+      FRIENDLY: 0.18,
+      LEVIATHAN: 0.06,
+      MIMIC: 0.1,
+      MINE_LAYER: 0,
+      MINE: 0,
     },
     scriptedEvents: [
       { timeSec: 2, archetype: 'DECOY', count: 1, bearingDeg: 95 },
-      { timeSec: 8, archetype: 'STALKER', count: 1, bearingDeg: 190 },
-      { timeSec: 25, archetype: 'FRIENDLY', count: 1, bearingDeg: 40 },
-      { timeSec: 40, archetype: 'LEVIATHAN', count: 1, bearingDeg: 300 },
-      { timeSec: 58, archetype: 'STALKER', count: 2, bearingDeg: 120 },
+      { timeSec: 9, archetype: 'STALKER', count: 1, bearingDeg: 190 },
+      { timeSec: 22, archetype: 'MIMIC', count: 1, bearingDeg: 45 },
+      { timeSec: 38, archetype: 'LEVIATHAN', count: 1, bearingDeg: 300 },
+      { timeSec: 56, archetype: 'STALKER', count: 2, bearingDeg: 120 },
     ],
-    completionBonus: 80,
+    completionBonus: 95,
     modifiers: {
       thermoclineInterference: true,
       sweepSpeedMultiplier: 1,
@@ -65,25 +71,39 @@ export const SHIFTS: ShiftDefinition[] = [
     durationSec: 85,
     transmissionLog: [
       'WATCH LOG 03 // BASALT RIDGE — Seismographs spiked three minutes before watch changeover.',
-      'Deep-water Leviathans have broken cover; standard warheads require two direct hits.',
-      'Drop Acoustic Lures to peel agile Stalkers off your perimeter while cracking heavy hulls.',
+      'A thermal blind spot in the northeast quadrant is masking Trench Drifter minelayers.',
+      'Deploy Sonar Buoys or ping blind-spot wedges early to clear mines before supply sleds arrive.',
     ],
-    threatBrief: 'Confirmed Leviathan contacts (2 HP) supported by Stalker escorts.',
+    threatBrief: 'Leviathans, Trench Drifter minelayers, and Northeast Thermal Blind Spot.',
     spawnIntervalSec: 5.5,
     weights: {
-      STALKER: 0.42,
-      LEVIATHAN: 0.22,
-      DECOY: 0.2,
-      FRIENDLY: 0.16,
+      STALKER: 0.36,
+      LEVIATHAN: 0.2,
+      DECOY: 0.16,
+      FRIENDLY: 0.14,
+      MIMIC: 0.08,
+      MINE_LAYER: 0.06,
+      MINE: 0,
     },
     scriptedEvents: [
       { timeSec: 3, archetype: 'LEVIATHAN', count: 1, bearingDeg: 15 },
-      { timeSec: 16, archetype: 'STALKER', count: 2, bearingDeg: 160 },
-      { timeSec: 34, archetype: 'FRIENDLY', count: 1, bearingDeg: 250 },
-      { timeSec: 48, archetype: 'LEVIATHAN', count: 1, bearingDeg: 230 },
-      { timeSec: 66, archetype: 'STALKER', count: 2, bearingDeg: 75 },
+      { timeSec: 15, archetype: 'MINE_LAYER', count: 1, bearingDeg: 55 },
+      { timeSec: 32, archetype: 'FRIENDLY', count: 1, bearingDeg: 250 },
+      { timeSec: 46, archetype: 'LEVIATHAN', count: 1, bearingDeg: 230 },
+      { timeSec: 64, archetype: 'STALKER', count: 2, bearingDeg: 75 },
     ],
-    completionBonus: 100,
+    completionBonus: 120,
+    modifiers: {
+      thermoclineInterference: false,
+      sweepSpeedMultiplier: 1,
+      energyRegenMultiplier: 1,
+      enemySpeedMultiplier: 1,
+      blindSpot: {
+        centerBearingDeg: 55,
+        halfSpanDeg: 32,
+        label: 'THERMAL BLIND ZONE',
+      },
+    },
   },
   {
     shiftNumber: 4,
@@ -91,61 +111,68 @@ export const SHIFTS: ShiftDefinition[] = [
     durationSec: 90,
     transmissionLog: [
       'WATCH LOG 04 // SILENT RUNNING — Acoustic anomalies are converging around a Matriarch Siren signature.',
-      'Expect multi-phase acoustic cloaking and decoy mimicry across the mid-range shelf.',
+      'Expect multi-phase acoustic cloaking, Mimic infiltrators, and decoy mimicry.',
       'Shatter its acoustic shield with Active Sonar Ping [1] before committing interceptors.',
     ],
     threatBrief: 'BOSS ENCOUNTER: MATRIARCH SIREN (3 Phases). Acoustic Cloak shattered by Sonar Ping.',
     spawnIntervalSec: 5.2,
     weights: {
-      STALKER: 0.44,
-      LEVIATHAN: 0.18,
-      DECOY: 0.22,
-      FRIENDLY: 0.16,
+      STALKER: 0.38,
+      LEVIATHAN: 0.16,
+      DECOY: 0.2,
+      FRIENDLY: 0.14,
+      MIMIC: 0.12,
+      MINE_LAYER: 0,
+      MINE: 0,
     },
     scriptedEvents: [
       { timeSec: 2, archetype: 'FRIENDLY', count: 1, bearingDeg: 110 },
       { timeSec: 7, archetype: 'STALKER', count: 2, bearingDeg: 290 },
-      { timeSec: 26, archetype: 'LEVIATHAN', count: 1, bearingDeg: 50 },
-      { timeSec: 42, archetype: 'DECOY', count: 2, bearingDeg: 185 },
+      { timeSec: 24, archetype: 'MIMIC', count: 1, bearingDeg: 150 },
+      { timeSec: 36, archetype: 'LEVIATHAN', count: 1, bearingDeg: 50 },
     ],
     bossEncounter: {
       bossId: 'SIREN_MATRIARCH',
       spawnTimeSec: 48,
       bearingDeg: 320,
     },
-    completionBonus: 150,
+    completionBonus: 165,
   },
   {
     shiftNumber: 5,
     codeName: 'PRESSURE SURGE',
     durationSec: 100,
     transmissionLog: [
-      'WATCH LOG 05 // ABYSSAL PLAIN — Hull struts are groaning under an anomalous current reversal.',
-      'Multiple Stalker shoals are converging from opposite bearings simultaneously.',
-      'Prioritize Acoustic Lures near outer rings to cluster hostiles for single-warhead blasts.',
+      'WATCH LOG 05 // ABYSSAL PLAIN — Hull struts are groaning under seismic fault tremors.',
+      'Trench Drifters are laying minefields while Stalker shoals converge from opposite bearings.',
+      'Use EMP Burst [E] or Rail Torpedoes [5] to punch through dense lanes.',
     ],
-    threatBrief: 'Multi-vector Stalker swarms and paired Leviathan approaches.',
+    threatBrief: 'Seismic fault tremors, Stalker swarms, and Trench Drifter minefields.',
     spawnIntervalSec: 4.6,
     weights: {
-      STALKER: 0.48,
-      LEVIATHAN: 0.25,
-      DECOY: 0.17,
+      STALKER: 0.4,
+      LEVIATHAN: 0.2,
+      DECOY: 0.14,
       FRIENDLY: 0.1,
+      MIMIC: 0.08,
+      MINE_LAYER: 0.08,
+      MINE: 0,
     },
     scriptedEvents: [
       { timeSec: 2, archetype: 'STALKER', count: 2, bearingDeg: 0 },
-      { timeSec: 18, archetype: 'LEVIATHAN', count: 1, bearingDeg: 180 },
-      { timeSec: 36, archetype: 'STALKER', count: 3, bearingDeg: 90 },
-      { timeSec: 54, archetype: 'FRIENDLY', count: 1, bearingDeg: 225 },
-      { timeSec: 68, archetype: 'LEVIATHAN', count: 2, bearingDeg: 300 },
-      { timeSec: 84, archetype: 'STALKER', count: 2, bearingDeg: 45 },
+      { timeSec: 16, archetype: 'MINE_LAYER', count: 1, bearingDeg: 185 },
+      { timeSec: 34, archetype: 'STALKER', count: 3, bearingDeg: 90 },
+      { timeSec: 52, archetype: 'FRIENDLY', count: 1, bearingDeg: 225 },
+      { timeSec: 66, archetype: 'LEVIATHAN', count: 2, bearingDeg: 300 },
+      { timeSec: 82, archetype: 'MIMIC', count: 1, bearingDeg: 45 },
     ],
-    completionBonus: 145,
+    completionBonus: 175,
     modifiers: {
       thermoclineInterference: false,
       sweepSpeedMultiplier: 1,
       energyRegenMultiplier: 1,
-      enemySpeedMultiplier: 1.12,
+      enemySpeedMultiplier: 1.1,
+      seismicFaults: true,
     },
   },
   {
@@ -154,31 +181,39 @@ export const SHIFTS: ShiftDefinition[] = [
     durationSec: 110,
     transmissionLog: [
       'WATCH LOG 06 // HYDROTHERMAL VENT — Vent acoustics are saturating the low-frequency band.',
-      'Dense echo decoys mask real Leviathans closing on our outer perimeter.',
-      'Keep the sweep motor hot and stay disciplined with capacitor reserves.',
+      'Dense decoys, Sleeper Mimics, and a southern blind zone conceal Leviathan pushes.',
+      'Keep Sonar Buoys deployed in blind sectors and watch capacitor reserves.',
     ],
-    threatBrief: 'Heavy decoy interference concealing Leviathan vanguard pushes.',
+    threatBrief: 'Southern Blind Zone, thermocline decoys, Mimics, and Leviathan vanguard pushes.',
     spawnIntervalSec: 4.2,
     weights: {
-      STALKER: 0.42,
-      LEVIATHAN: 0.26,
-      DECOY: 0.24,
+      STALKER: 0.34,
+      LEVIATHAN: 0.22,
+      DECOY: 0.2,
       FRIENDLY: 0.08,
+      MIMIC: 0.09,
+      MINE_LAYER: 0.07,
+      MINE: 0,
     },
     scriptedEvents: [
       { timeSec: 3, archetype: 'DECOY', count: 2, bearingDeg: 60 },
-      { timeSec: 10, archetype: 'LEVIATHAN', count: 1, bearingDeg: 70 },
-      { timeSec: 30, archetype: 'STALKER', count: 3, bearingDeg: 240 },
-      { timeSec: 52, archetype: 'LEVIATHAN', count: 2, bearingDeg: 150 },
-      { timeSec: 75, archetype: 'FRIENDLY', count: 1, bearingDeg: 320 },
-      { timeSec: 88, archetype: 'STALKER', count: 3, bearingDeg: 10 },
+      { timeSec: 11, archetype: 'LEVIATHAN', count: 1, bearingDeg: 175 },
+      { timeSec: 28, archetype: 'MINE_LAYER', count: 1, bearingDeg: 210 },
+      { timeSec: 48, archetype: 'MIMIC', count: 2, bearingDeg: 150 },
+      { timeSec: 72, archetype: 'FRIENDLY', count: 1, bearingDeg: 320 },
+      { timeSec: 86, archetype: 'STALKER', count: 3, bearingDeg: 10 },
     ],
-    completionBonus: 175,
+    completionBonus: 205,
     modifiers: {
       thermoclineInterference: true,
       sweepSpeedMultiplier: 1,
       energyRegenMultiplier: 0.95,
       enemySpeedMultiplier: 1.05,
+      blindSpot: {
+        centerBearingDeg: 190,
+        halfSpanDeg: 36,
+        label: 'VENT PLUME BLIND ZONE',
+      },
     },
   },
   {
@@ -190,25 +225,140 @@ export const SHIFTS: ShiftDefinition[] = [
       'Omega Dredger has breached the trench wall with active cavitation deflectors.',
       'Overload its deflector with Sonar Pings or Acoustic Lures and finish it before dawn.',
     ],
-    threatBrief: 'FINAL BOSS: OMEGA DREDGER (3 Phases). Overload deflectors with Ping/Lure; survive radial charges.',
+    threatBrief:
+      'FINAL BOSS: OMEGA DREDGER (3 Phases). Overload deflectors with Ping/Lure; survive radial charges.',
     spawnIntervalSec: 4.0,
     weights: {
-      STALKER: 0.46,
-      LEVIATHAN: 0.28,
-      DECOY: 0.18,
+      STALKER: 0.36,
+      LEVIATHAN: 0.24,
+      DECOY: 0.14,
       FRIENDLY: 0.08,
+      MIMIC: 0.1,
+      MINE_LAYER: 0.08,
+      MINE: 0,
     },
     scriptedEvents: [
       { timeSec: 2, archetype: 'LEVIATHAN', count: 1, bearingDeg: 20 },
       { timeSec: 14, archetype: 'STALKER', count: 3, bearingDeg: 135 },
-      { timeSec: 32, archetype: 'LEVIATHAN', count: 2, bearingDeg: 265 },
-      { timeSec: 50, archetype: 'FRIENDLY', count: 1, bearingDeg: 95 },
+      { timeSec: 30, archetype: 'MINE_LAYER', count: 1, bearingDeg: 265 },
+      { timeSec: 46, archetype: 'FRIENDLY', count: 1, bearingDeg: 95 },
     ],
     bossEncounter: {
       bossId: 'APEX_DREDGER',
       spawnTimeSec: 56,
       bearingDeg: 185,
     },
-    completionBonus: 300,
+    completionBonus: 320,
+    modifiers: {
+      thermoclineInterference: false,
+      sweepSpeedMultiplier: 1,
+      energyRegenMultiplier: 1,
+      enemySpeedMultiplier: 1,
+      seismicFaults: true,
+    },
   },
 ];
+
+export function createEndlessWaveShift(wave: number): ShiftDefinition {
+  const hasBoss = wave % 3 === 0;
+  const bossId = wave % 6 === 0 ? 'APEX_DREDGER' : 'SIREN_MATRIARCH';
+  const durationSec = Math.min(115, 62 + wave * 4);
+  const spawnIntervalSec = Math.max(2.3, 5.2 - wave * 0.22);
+  const enemySpeedMultiplier = Number(Math.min(1.48, 1.0 + (wave - 1) * 0.06).toFixed(2));
+  const hasBlindSpot = wave % 2 === 0;
+  const blindCenter = (wave * 73) % 360;
+
+  return {
+    shiftNumber: wave,
+    codeName: `ABYSS WAVE ${String(wave).padStart(2, '0')}`,
+    durationSec,
+    transmissionLog: [
+      `ENDLESS WATCH // DEPTH ${(4200 + wave * 180).toLocaleString()}M — Pressure rising.`,
+      hasBoss
+        ? `PRIORITY CONTACT: ${bossId === 'APEX_DREDGER' ? 'OMEGA DREDGER' : 'MATRIARCH SIREN'} inbound mid-wave.`
+        : 'Mixed abyssal vanguard detected across multiple corridors.',
+      'Complete bonus contracts for extra Salvage Credits to refit between waves.',
+    ],
+    threatBrief: hasBoss
+      ? `Endless Wave ${wave} + Boss Encounter (${bossId}).`
+      : `Endless Wave ${wave}: escalated speed (${enemySpeedMultiplier}x) & mixed threats.`,
+    spawnIntervalSec,
+    weights: {
+      STALKER: 0.36,
+      LEVIATHAN: Math.min(0.28, 0.14 + wave * 0.015),
+      DECOY: 0.14,
+      FRIENDLY: 0.1,
+      MIMIC: Math.min(0.16, 0.06 + wave * 0.01),
+      MINE_LAYER: wave >= 2 ? 0.09 : 0,
+      MINE: 0,
+    },
+    scriptedEvents: [
+      { timeSec: 2, archetype: 'STALKER', count: Math.min(4, 1 + Math.floor(wave / 2)), bearingDeg: 40 },
+      { timeSec: 18, archetype: wave >= 2 ? 'MIMIC' : 'LEVIATHAN', count: 1, bearingDeg: 205 },
+      ...(wave >= 2
+        ? [{ timeSec: 34, archetype: 'MINE_LAYER' as const, count: 1, bearingDeg: 310 }]
+        : []),
+    ],
+    completionBonus: 90 + wave * 25,
+    bossEncounter: hasBoss
+      ? {
+          bossId,
+          spawnTimeSec: Math.round(durationSec * 0.46),
+          bearingDeg: (wave * 115) % 360,
+        }
+      : undefined,
+    modifiers: {
+      thermoclineInterference: wave % 3 === 1,
+      sweepSpeedMultiplier: 1,
+      energyRegenMultiplier: 1,
+      enemySpeedMultiplier,
+      seismicFaults: wave >= 4 && wave % 2 === 1,
+      blindSpot: hasBlindSpot
+        ? {
+            centerBearingDeg: blindCenter,
+            halfSpanDeg: 34,
+            label: 'DEEP THERMAL SHADOW',
+          }
+        : null,
+    },
+    isEndless: true,
+  };
+}
+
+export function generateShiftContracts(shift: ShiftDefinition): ShiftContract[] {
+  const killTarget = Math.max(4, Math.min(12, Math.round(shift.durationSec / 14) + 2));
+  const contracts: ShiftContract[] = [
+    {
+      id: 'no_friendly_fire',
+      label: 'CLEAN CORRIDORS',
+      description: 'Zero Friendly casualties this watch',
+      rewardCredits: 45,
+      completed: true,
+      failed: false,
+      progressText: '0 HIT',
+    },
+    {
+      id: 'kill_quota',
+      label: 'HUNTER QUOTA',
+      description: `Neutralize ${killTarget}+ hostile contacts`,
+      rewardCredits: 55,
+      completed: false,
+      failed: false,
+      progressText: `0/${killTarget}`,
+    },
+  ];
+
+  if (shift.shiftNumber >= 2 || shift.isEndless) {
+    contracts.push({
+      id: 'no_hull_breach',
+      label: 'UNBROKEN HULL',
+      description: 'Take zero direct Hull damage',
+      rewardCredits: 65,
+      completed: true,
+      failed: false,
+      progressText: 'INTACT',
+    });
+  }
+
+  return contracts;
+}

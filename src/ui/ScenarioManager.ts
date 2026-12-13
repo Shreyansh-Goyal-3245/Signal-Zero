@@ -12,6 +12,8 @@ export const DEFAULT_MODIFIERS: EnvironmentalModifiers = {
   sweepSpeedMultiplier: 1.0,
   energyRegenMultiplier: 1.0,
   enemySpeedMultiplier: 1.0,
+  blindSpot: null,
+  seismicFaults: false,
 };
 
 export const PRESET_CUSTOM_SCENARIOS: CustomScenarioConfig[] = [
@@ -20,7 +22,15 @@ export const PRESET_CUSTOM_SCENARIOS: CustomScenarioConfig[] = [
     codeName: 'SIREN GAUNTLET',
     durationSec: 75,
     spawnIntervalSec: 5.5,
-    weights: { STALKER: 0.45, LEVIATHAN: 0.2, DECOY: 0.25, FRIENDLY: 0.1 },
+    weights: {
+      STALKER: 0.4,
+      LEVIATHAN: 0.18,
+      DECOY: 0.22,
+      FRIENDLY: 0.1,
+      MIMIC: 0.1,
+      MINE_LAYER: 0,
+      MINE: 0,
+    },
     scriptedEvents: [
       { timeSec: 2, archetype: 'STALKER', count: 2, bearingDeg: 45 },
       { timeSec: 14, archetype: 'DECOY', count: 2, bearingDeg: 210 },
@@ -33,6 +43,8 @@ export const PRESET_CUSTOM_SCENARIOS: CustomScenarioConfig[] = [
       sweepSpeedMultiplier: 1.0,
       energyRegenMultiplier: 1.1,
       enemySpeedMultiplier: 1.0,
+      blindSpot: null,
+      seismicFaults: false,
     },
     notes: 'Immediate Matriarch Siren clash amidst thermocline ghost echoes.',
   },
@@ -41,7 +53,15 @@ export const PRESET_CUSTOM_SCENARIOS: CustomScenarioConfig[] = [
     codeName: 'DREDGER BLACKOUT',
     durationSec: 90,
     spawnIntervalSec: 5.0,
-    weights: { STALKER: 0.4, LEVIATHAN: 0.3, DECOY: 0.2, FRIENDLY: 0.1 },
+    weights: {
+      STALKER: 0.36,
+      LEVIATHAN: 0.26,
+      DECOY: 0.18,
+      FRIENDLY: 0.08,
+      MIMIC: 0.06,
+      MINE_LAYER: 0.06,
+      MINE: 0,
+    },
     scriptedEvents: [
       { timeSec: 3, archetype: 'LEVIATHAN', count: 1, bearingDeg: 0 },
       { timeSec: 18, archetype: 'STALKER', count: 3, bearingDeg: 180 },
@@ -53,6 +73,8 @@ export const PRESET_CUSTOM_SCENARIOS: CustomScenarioConfig[] = [
       sweepSpeedMultiplier: 0.85,
       energyRegenMultiplier: 1.15,
       enemySpeedMultiplier: 1.05,
+      blindSpot: { centerBearingDeg: 90, halfSpanDeg: 30, label: 'EASTERN SHADOW' },
+      seismicFaults: true,
     },
     notes: 'Test your tactical counter-measures against the Omega Dredger.',
   },
@@ -61,7 +83,15 @@ export const PRESET_CUSTOM_SCENARIOS: CustomScenarioConfig[] = [
     codeName: 'CONVOY ESCORT',
     durationSec: 65,
     spawnIntervalSec: 4.5,
-    weights: { STALKER: 0.5, LEVIATHAN: 0.15, DECOY: 0.1, FRIENDLY: 0.25 },
+    weights: {
+      STALKER: 0.42,
+      LEVIATHAN: 0.14,
+      DECOY: 0.1,
+      FRIENDLY: 0.22,
+      MIMIC: 0.06,
+      MINE_LAYER: 0.06,
+      MINE: 0,
+    },
     scriptedEvents: [
       { timeSec: 2, archetype: 'FRIENDLY', count: 2, bearingDeg: 70 },
       { timeSec: 10, archetype: 'STALKER', count: 2, bearingDeg: 95 },
@@ -75,6 +105,8 @@ export const PRESET_CUSTOM_SCENARIOS: CustomScenarioConfig[] = [
       sweepSpeedMultiplier: 1.2,
       energyRegenMultiplier: 1.2,
       enemySpeedMultiplier: 1.15,
+      blindSpot: null,
+      seismicFaults: false,
     },
     notes: 'High-tempo escort watch with fast sweep and frequent friendly pods.',
   },
@@ -86,7 +118,15 @@ export function createBlankScenario(): CustomScenarioConfig {
     codeName: 'CUSTOM WATCH 01',
     durationSec: 75,
     spawnIntervalSec: 5.5,
-    weights: { STALKER: 0.45, LEVIATHAN: 0.2, DECOY: 0.2, FRIENDLY: 0.15 },
+    weights: {
+      STALKER: 0.4,
+      LEVIATHAN: 0.18,
+      DECOY: 0.16,
+      FRIENDLY: 0.14,
+      MIMIC: 0.07,
+      MINE_LAYER: 0.05,
+      MINE: 0,
+    },
     scriptedEvents: [
       { timeSec: 3, archetype: 'STALKER', count: 2, bearingDeg: 45 },
       { timeSec: 18, archetype: 'LEVIATHAN', count: 1, bearingDeg: 225 },
@@ -117,7 +157,10 @@ export function sanitizeScenarioConfig(raw: Partial<CustomScenarioConfig>): Cust
             ev.archetype === 'LEVIATHAN' ||
             ev.archetype === 'STALKER' ||
             ev.archetype === 'DECOY' ||
-            ev.archetype === 'FRIENDLY'
+            ev.archetype === 'FRIENDLY' ||
+            ev.archetype === 'MIMIC' ||
+            ev.archetype === 'MINE_LAYER' ||
+            ev.archetype === 'MINE'
               ? ev.archetype
               : 'STALKER',
           count: Math.round(clampNumber(ev.count ?? 1, 1, 6)),
@@ -140,6 +183,8 @@ export function sanitizeScenarioConfig(raw: Partial<CustomScenarioConfig>): Cust
     enemySpeedMultiplier: Number(
       clampNumber(raw.modifiers?.enemySpeedMultiplier ?? 1, 0.6, 1.6).toFixed(2)
     ),
+    blindSpot: raw.modifiers?.blindSpot ?? null,
+    seismicFaults: Boolean(raw.modifiers?.seismicFaults),
   };
 
   return {
@@ -151,10 +196,13 @@ export function sanitizeScenarioConfig(raw: Partial<CustomScenarioConfig>): Cust
     durationSec: Math.round(durationSec),
     spawnIntervalSec: Number(spawnIntervalSec.toFixed(1)),
     weights: {
-      STALKER: clampNumber(raw.weights?.STALKER ?? 0.45, 0, 1),
-      LEVIATHAN: clampNumber(raw.weights?.LEVIATHAN ?? 0.2, 0, 1),
-      DECOY: clampNumber(raw.weights?.DECOY ?? 0.2, 0, 1),
-      FRIENDLY: clampNumber(raw.weights?.FRIENDLY ?? 0.15, 0, 1),
+      STALKER: clampNumber(raw.weights?.STALKER ?? 0.4, 0, 1),
+      LEVIATHAN: clampNumber(raw.weights?.LEVIATHAN ?? 0.18, 0, 1),
+      DECOY: clampNumber(raw.weights?.DECOY ?? 0.16, 0, 1),
+      FRIENDLY: clampNumber(raw.weights?.FRIENDLY ?? 0.14, 0, 1),
+      MIMIC: clampNumber(raw.weights?.MIMIC ?? 0.07, 0, 1),
+      MINE_LAYER: clampNumber(raw.weights?.MINE_LAYER ?? 0.05, 0, 1),
+      MINE: clampNumber(raw.weights?.MINE ?? 0, 0, 1),
     },
     scriptedEvents,
     bossId:
@@ -173,14 +221,27 @@ export function scenarioToShiftDefinition(config: CustomScenarioConfig): ShiftDe
     clean.weights.STALKER +
     clean.weights.LEVIATHAN +
     clean.weights.DECOY +
-    clean.weights.FRIENDLY;
+    clean.weights.FRIENDLY +
+    clean.weights.MIMIC +
+    clean.weights.MINE_LAYER +
+    clean.weights.MINE;
   const normalizedWeights =
     weightSum > 0.01
       ? clean.weights
-      : { STALKER: 0.5, LEVIATHAN: 0.2, DECOY: 0.2, FRIENDLY: 0.1 };
+      : {
+          STALKER: 0.45,
+          LEVIATHAN: 0.2,
+          DECOY: 0.15,
+          FRIENDLY: 0.1,
+          MIMIC: 0.05,
+          MINE_LAYER: 0.05,
+          MINE: 0,
+        };
 
   const modSummary = [
     clean.modifiers.thermoclineInterference ? 'THERMOCLINE ECHOES' : null,
+    clean.modifiers.seismicFaults ? 'SEISMIC FAULTS' : null,
+    clean.modifiers.blindSpot ? 'THERMAL BLIND ZONE' : null,
     clean.modifiers.sweepSpeedMultiplier !== 1
       ? `SWEEP x${clean.modifiers.sweepSpeedMultiplier}`
       : null,

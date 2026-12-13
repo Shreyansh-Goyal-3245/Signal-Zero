@@ -50,14 +50,12 @@ export class SoundEngine {
     ambGain.gain.exponentialRampToValueAtTime(0.055, now + 0.8);
     ambGain.connect(this.masterGain);
 
-    // 55Hz deep-sea hull hum
     const osc = ctx.createOscillator();
     osc.type = 'sine';
     osc.frequency.setValueAtTime(55, now);
     osc.connect(ambGain);
     osc.start(now);
 
-    // Subtle low-passed brownian abyss noise
     const bufferSize = ctx.sampleRate * 2;
     const noiseBuffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = noiseBuffer.getChannelData(0);
@@ -154,7 +152,6 @@ export class SoundEngine {
     gain.gain.linearRampToValueAtTime(0.24, now + 0.012);
     gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.85);
 
-    // Subtle submarine echo delay
     const delay = ctx.createDelay(0.5);
     delay.delayTime.setValueAtTime(0.24, now);
     const echoGain = ctx.createGain();
@@ -170,6 +167,40 @@ export class SoundEngine {
 
     osc.start(now);
     osc.stop(now + 0.9);
+  }
+
+  public playEchoSignature(kind: 'HOSTILE' | 'DECOY' | 'FRIENDLY' | 'MIMIC'): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    if (kind === 'HOSTILE') {
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(340, now);
+      osc.frequency.exponentialRampToValueAtTime(220, now + 0.14);
+    } else if (kind === 'MIMIC') {
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(640, now);
+      osc.frequency.setValueAtTime(420, now + 0.06);
+      osc.frequency.setValueAtTime(780, now + 0.11);
+    } else if (kind === 'DECOY') {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(1040, now);
+      osc.frequency.exponentialRampToValueAtTime(720, now + 0.12);
+    } else {
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(660, now);
+      osc.frequency.setValueAtTime(880, now + 0.06);
+    }
+
+    gain.gain.setValueAtTime(0.08, now);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.18);
   }
 
   public playBlipDetected(isHostile = false): void {
@@ -200,7 +231,6 @@ export class SoundEngine {
     if (!ctx || !this.masterGain || this.muted) return;
     const now = ctx.currentTime;
 
-    // Pneumatic tube + cavitation hiss
     const bufferSize = Math.floor(ctx.sampleRate * 0.25);
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
     const data = buffer.getChannelData(0);
@@ -228,12 +258,69 @@ export class SoundEngine {
     noise.stop(now + 0.25);
   }
 
+  public playTorpedoFire(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(920, now);
+    osc.frequency.exponentialRampToValueAtTime(180, now + 0.22);
+
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.26);
+  }
+
+  public playEmpBurst(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(480, now);
+    osc.frequency.exponentialRampToValueAtTime(42, now + 0.55);
+
+    gain.gain.setValueAtTime(0.32, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.58);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.6);
+  }
+
+  public playTurretShot(): void {
+    const ctx = this.ensureContext();
+    if (!ctx || !this.masterGain || this.muted) return;
+    const now = ctx.currentTime;
+
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1450, now);
+    osc.frequency.exponentialRampToValueAtTime(460, now + 0.07);
+    gain.gain.setValueAtTime(0.055, now);
+    gain.gain.exponentialRampToValueAtTime(0.0005, now + 0.08);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.085);
+  }
+
   public playDetonation(heavy = false): void {
     const ctx = this.ensureContext();
     if (!ctx || !this.masterGain || this.muted) return;
     const now = ctx.currentTime;
 
-    // Sub-bass depth charge thump
     const osc = ctx.createOscillator();
     const oscGain = ctx.createGain();
     osc.type = 'sine';
@@ -248,7 +335,6 @@ export class SoundEngine {
     osc.start(now);
     osc.stop(now + 0.48);
 
-    // Filtered noise burst
     const dur = heavy ? 0.38 : 0.26;
     const bufferSize = Math.floor(ctx.sampleRate * dur);
     const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);

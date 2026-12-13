@@ -163,8 +163,18 @@ export function CutsceneOverlay({
         handleAdvance();
       }
     };
+    const onBack = () => onSkip();
+    const onStart = () => onComplete();
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('gamepad:back', onBack);
+    window.addEventListener('gamepad:x', onBack);
+    window.addEventListener('gamepad:start', onStart);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('gamepad:back', onBack);
+      window.removeEventListener('gamepad:x', onBack);
+      window.removeEventListener('gamepad:start', onStart);
+    };
   });
 
   const speakerColor =
@@ -219,16 +229,17 @@ export function CutsceneOverlay({
             className="crt-btn px-4 py-2 text-xs tracking-wider text-[#ffb000] flex items-center gap-1.5 whitespace-nowrap"
           >
             <FastForward className="w-3.5 h-3.5" />
-            SKIP CUTSCENE [ESC]
+            SKIP [ESC / B / X]
           </button>
 
           <button
             type="button"
+            data-gamepad-default="true"
             data-testid="next-cutscene-btn"
             onClick={handleAdvance}
             className="crt-btn crt-btn-primary px-5 py-2 text-xs tracking-widest font-semibold flex items-center gap-1.5 whitespace-nowrap"
           >
-            {!isFullyTyped ? 'REVEAL TEXT' : isLastBeat ? 'CONTINUE' : 'NEXT TRANSMISSION'}
+            {!isFullyTyped ? 'REVEAL [A]' : isLastBeat ? 'CONTINUE [A]' : 'NEXT [A]'}
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>

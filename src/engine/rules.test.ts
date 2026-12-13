@@ -6,15 +6,35 @@ import {
   cartesianToBearingDeg,
   computeDecayedAlpha,
   createBlip,
+  createBossEntity,
   DECOY_VANISH_RADIUS,
   didSweepCrossAngle,
+  disruptBossWithLure,
+  disruptBossWithPing,
   evaluateBlastHits,
+  evaluateBossBlastHit,
+  evaluateEmpShockwave,
+  isAngleInBlindSpot,
   MIN_BLIP_ALPHA,
   stepBlipMotion,
+  stepBossEntity,
+  stepRailTorpedo,
 } from './radarMath';
-import { computeStationStats, DEFAULT_UPGRADES, getNextUpgradeCost } from '../data/upgrades';
-import { SHIFTS } from '../data/shifts';
-import type { AcousticLure } from '../types/game';
+import {
+  computeBasePowerRating,
+  computeStationStats,
+  DEFAULT_UNLOCKED_TOOLS,
+  DEFAULT_UPGRADES,
+  getNextUpgradeCost,
+} from '../data/upgrades';
+import { createEndlessWaveShift, generateShiftContracts, SHIFTS } from '../data/shifts';
+import {
+  createBlankScenario,
+  exportScenarioJson,
+  importScenarioJson,
+  scenarioToShiftDefinition,
+} from '../ui/ScenarioManager';
+import type { AcousticLure, RailTorpedo, SonarBuoy } from '../types/game';
 
 test('cartesianToBearingDeg maps cardinal axes clockwise from North', () => {
   assert.equal(Math.round(cartesianToBearingDeg(0, -1)), 0);
@@ -109,6 +129,7 @@ test('STALKER diverts toward nearby Acoustic Lure instead of center', () => {
     maxTtl: 7,
     attractRadius: 0.45,
     pulsePhase: 0,
+    slowPower: 0,
   };
 
   stepBlipMotion(stalker, 0.5, [lure]);
@@ -141,20 +162,6 @@ test('upgrades scale station stats and shifts cover all 7 nights', () => {
   assert.equal(SHIFTS[3].bossEncounter?.bossId, 'SIREN_MATRIARCH');
   assert.equal(SHIFTS[6].bossEncounter?.bossId, 'APEX_DREDGER');
 });
-
-import {
-  createBossEntity,
-  disruptBossWithLure,
-  disruptBossWithPing,
-  evaluateBossBlastHit,
-  stepBossEntity,
-} from './radarMath';
-import {
-  createBlankScenario,
-  exportScenarioJson,
-  importScenarioJson,
-  scenarioToShiftDefinition,
-} from '../ui/ScenarioManager';
 
 test('Boss multi-phase shield is broken by Ping or Lure and deflects shielded blasts', () => {
   const boss = createBossEntity(99, 'SIREN_MATRIARCH', 0);
@@ -214,3 +221,242 @@ test('ScenarioManager exports, imports, and compiles custom ShiftDefinitions cle
   assert.equal(shift.bossEncounter?.bossId, 'APEX_DREDGER');
 });
 
+test('MIMIC spoofs Friendly on first ping and unmasks on 2nd ping (or 1st ping with Tier 2+ Ping Power)', () => {
+  const mimicA = createBlip(201, 'MIMIC', 45);
+  const res1 = applySonarPing([mimicA], mimicA.x, mimicA.y, 0.35, 0, false);
+  assert.equal(res1.exposedMimicIds.length, 0);
+  assert.equal(mimicA.identified, true);
+  assert.equal(mimicA.mimicExposed, false);
+
+  const res2 = applySonarPing([mimicA], mimicA.x, mimicA.y, 0.35, 0, false);
+  assert.deepEqual(res2.exposedMimicIds, [201]);
+  assert.equal(mimicA.mimicExposed, true);
+
+  const mimicB = createBlip(202, 'MIMIC', 120);
+  const resInstant = applySonarPing([mimicB], mimicB.x, mimicB.y, 0.35, 0.8, true);
+  assert.deepEqual(resInstant.exposedMimicIds, [202]);
+  assert.equal(mimicB.mimicExposed, true);
+  assert.ok((mimicB.stunTimer ?? 0) > 0);
+});
+
+test('MINE_LAYER drops mines periodically and MINE deals hull damage on arrival', () => {
+  const layer = createBlip(203, 'MINE_LAYER', 90);
+  layer.mineDropTimer = 0.2;
+  const step = stepBlipMotion(layer, 0.5, []);
+  assert.equal(step.shouldDropMine, true);
+
+  const mine = createBlip(204, 'MINE', 90);
+  const closePos = bearingRangeToCartesian(90, 0.055);
+  mine.x = closePos.x;
+  mine.y = closePos.y;
+  const mineStep = stepBlipMotion(mine, 0.5, []);
+  assert.equal(mineStep.reachedStation, true);
+  assert.equal(mineStep.hullDamage, 18);
+});
+
+test('SectorBlindSpot speeds decay and SonarBuoy keeps blips illuminated', () => {
+  const blindSpot = { centerBearingDeg: 45, halfSpanDeg: 30, label: 'THERMAL SHADOW' };
+  assert.equal(isAngleInBlindSpot(50, blindSpot), true);
+  assert.equal(isAngleInBlindSpot(180, blindSpot), false);
+
+  const blipInBlind = createBlip(205, 'STALKER', 45);
+  blipInBlind.timeSinceRevealed = 0;
+  stepBlipMotion(blipInBlind, 1.0, [], 1, { blindSpot, decayDurationSec: 3.5 });
+  const blindAlpha = blipInBlind.alpha;
+
+  const normalBlip = createBlip(215, 'STALKER', 180);
+  normalBlip.timeSinceRevealed = 0;
+  stepBlipMotion(normalBlip, 1.0, [], 1, { blindSpot, decayDurationSec: 3.5 });
+  assert.ok(blindAlpha < normalBlip.alpha);
+
+  const buoyBlip = createBlip(216, 'STALKER', 45);
+  buoyBlip.timeSinceRevealed = 3.0;
+  const buoy: SonarBuoy = {
+    id: 1,
+    x: buoyBlip.x,
+    y: buoyBlip.y,
+    ttl: 10,
+    maxTtl: 20,
+    revealRadius: 0.25,
+    pulsePhase: 0,
+  };
+  stepBlipMotion(buoyBlip, 0.5, [], 1, { buoys: [buoy], blindSpot, decayDurationSec: 3.5 });
+  assert.equal(buoyBlip.alpha, 1.0);
+  assert.equal(buoyBlip.timeSinceRevealed, 0);
+});
+
+test('Rail Torpedo pierces Hostiles & Mines while sparing Friendlies', () => {
+  const stalker = createBlip(206, 'STALKER', 0);
+  stalker.x = 0;
+  stalker.y = -0.35;
+
+  const friendly = createBlip(207, 'FRIENDLY', 0);
+  friendly.x = 0;
+  friendly.y = -0.4;
+
+  const torpedo: RailTorpedo = {
+    id: 1,
+    x: 0,
+    y: -0.25,
+    dirX: 0,
+    dirY: -1,
+    speed: 1.5,
+    damage: 3,
+    hitRadius: 0.06,
+    hitIds: [],
+    trail: [],
+    age: 0,
+  };
+
+  const res = stepRailTorpedo(torpedo, [stalker, friendly], null, 0.2);
+  assert.deepEqual(res.outcome.killedIds, [206]);
+  assert.equal(friendly.dying, false);
+  assert.equal(friendly.hp, 1);
+});
+
+test('EMP Shockwave clears mines, stuns/damages hostiles, and protects Friendlies', () => {
+  const mine = createBlip(208, 'MINE', 0);
+  mine.x = 0.2;
+  mine.y = 0;
+
+  const leviathan = createBlip(209, 'LEVIATHAN', 180);
+  leviathan.x = -0.25;
+  leviathan.y = 0;
+
+  const friendly = createBlip(210, 'FRIENDLY', 90);
+  friendly.x = 0;
+  friendly.y = 0.2;
+
+  const emp = evaluateEmpShockwave([mine, leviathan, friendly], null, 0.45, 1, 2.0);
+  assert.deepEqual(emp.killedIds, [208]);
+  assert.ok(emp.stunnedIds.includes(209));
+  assert.equal(leviathan.hp, 1);
+  assert.ok((leviathan.stunTimer ?? 0) >= 2.0);
+  assert.equal(friendly.hp, 1);
+  assert.equal(friendly.dying, false);
+});
+
+test('Endless mode scaling, shift contracts, and expanded upgrade tiers compute cleanly', () => {
+  const w3 = createEndlessWaveShift(3);
+  assert.equal(w3.isEndless, true);
+  assert.equal(w3.bossEncounter?.bossId, 'SIREN_MATRIARCH');
+
+  const contracts = generateShiftContracts(SHIFTS[0]);
+  assert.equal(contracts.length, 2);
+
+  const maxedStats = computeStationStats({
+    radar_clarity: 4,
+    ping_range: 4,
+    ping_power: 2,
+    interceptor_damage: 4,
+    base_turret: 3,
+    base_shield: 2,
+    torpedo_launcher: 2,
+  });
+  assert.equal(maxedStats.blipDecayDurationSec, 6.7);
+  assert.equal(maxedStats.pingMimicOneShot, true);
+  assert.equal(maxedStats.interceptorDamage, 5);
+  assert.equal(maxedStats.turretDamage, 2);
+  assert.equal(maxedStats.maxShield, 50);
+  assert.equal(maxedStats.torpedoDamage, 4);
+
+  const rating = computeBasePowerRating(
+    { base_turret: 2, base_shield: 2 },
+    [...DEFAULT_UNLOCKED_TOOLS, 'TORPEDO'],
+    ['EMP_BURST']
+  );
+  assert.ok(rating > 200);
+});
+
+test('Auto-turret precision hits unshielded Bosses and Lure slow reduces hostile speed', () => {
+  const boss = createBossEntity(301, 'APEX_DREDGER', 0);
+  boss.x = 0.22;
+  boss.y = 0;
+  boss.shielded = false;
+  const startHp = boss.hp;
+
+  const tHit = evaluateBossBlastHit(boss, boss.x, boss.y, 0.06, 2);
+  assert.equal(tHit.hit, true);
+  assert.equal(tHit.deflected, false);
+  assert.equal(boss.hp, startHp - 2);
+
+  const stalker = createBlip(302, 'STALKER', 180);
+  stalker.x = 0.25;
+  stalker.y = 0.25;
+  const lure: AcousticLure = {
+    id: 5,
+    x: 0.25,
+    y: 0.1,
+    ttl: 6,
+    maxTtl: 8,
+    attractRadius: 0.45,
+    pulsePhase: 0,
+    slowPower: 1.6,
+  };
+  stepBlipMotion(stalker, 0.2, [lure], 1);
+  assert.ok((stalker.slowTimer ?? 0) >= 1.4, 'Lure slowPower should apply slowTimer to Stalker');
+
+  const fullStats = computeStationStats({
+    lure_potency: 4,
+    buoy_array: 4,
+    emp_burst: 4,
+    overclock_surge: 4,
+    nanite_seal: 4,
+  });
+  assert.ok(fullStats.lureRadius > 0.65);
+  assert.ok(fullStats.buoyDurationSec === 42);
+  assert.equal(fullStats.empDamage, 3);
+  assert.equal(fullStats.overclockDurationSec, 12);
+  assert.equal(fullStats.naniteHealAmount, 58);
+});
+
+import {
+  applyRadialDeadzone,
+  cycleWrappedIndex,
+  formatGamepadDisplayName,
+  scoreSpatialFocusCandidate,
+  stepRadarCursor,
+} from './gamepadMath';
+import { XBOX_TUTORIAL_STEPS } from '../data/cutscenes';
+
+test('Xbox controller radial deadzone filters stick drift and curves analog deflection', () => {
+  const drift = applyRadialDeadzone(0.08, -0.1);
+  assert.equal(drift.x, 0);
+  assert.equal(drift.y, 0);
+
+  const half = applyRadialDeadzone(0.58, 0);
+  assert.ok(half.x > 0.1 && half.x < 0.5);
+
+  const full = applyRadialDeadzone(1, 0);
+  assert.ok(Math.abs(full.x - 1) < 1e-6);
+  assert.equal(full.y, 0);
+});
+
+test('stepRadarCursor smoothly moves aiming reticle and clamps to radar disc', () => {
+  const moved = stepRadarCursor(0, 0, 1, 0, 0.2, 1.0, 0.98);
+  assert.equal(moved.moved, true);
+  assert.ok(Math.abs(moved.x - 0.2) < 1e-6);
+
+  const clamped = stepRadarCursor(0.95, 0.95, 1, 1, 0.5, 1.0, 0.98);
+  assert.ok(Math.hypot(clamped.x, clamped.y) <= 0.9801);
+});
+
+test('spatial focus navigation picks aligned Xbox menu targets and wraps tool cycling', () => {
+  const origin = { left: 100, top: 100, width: 120, height: 40, right: 220, bottom: 140 };
+  const alignedBelow = { left: 100, top: 170, width: 120, height: 40, right: 220, bottom: 210 };
+  const diagonalBelow = { left: 260, top: 170, width: 120, height: 40, right: 380, bottom: 210 };
+  const above = { left: 100, top: 30, width: 120, height: 40, right: 220, bottom: 70 };
+
+  const sAligned = scoreSpatialFocusCandidate(origin, alignedBelow, 'DOWN');
+  const sDiag = scoreSpatialFocusCandidate(origin, diagonalBelow, 'DOWN');
+  const sWrongDir = scoreSpatialFocusCandidate(origin, above, 'DOWN');
+
+  assert.ok(sAligned !== null && sDiag !== null && sAligned < sDiag);
+  assert.equal(sWrongDir, null);
+
+  assert.equal(cycleWrappedIndex(0, 5, -1), 4);
+  assert.equal(cycleWrappedIndex(4, 5, 1), 0);
+  assert.equal(formatGamepadDisplayName('Xbox Wireless Controller (Vendor: 045e)'), 'XBOX WIRELESS CONTROLLER');
+  assert.equal(XBOX_TUTORIAL_STEPS.length, 4);
+  assert.ok(XBOX_TUTORIAL_STEPS.every((s) => s.actionHint.length > 0 && s.description.length > 10));
+});
