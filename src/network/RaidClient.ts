@@ -84,7 +84,17 @@ export class RaidClient {
   private connect(): void {
     if (this.disposed || typeof window === 'undefined') return;
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    const url = `${protocol}//${window.location.host}/ws`;
+    const isLocal =
+      window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+    // Production (Cloudflare Pages, static only) talks to the Worker +
+    // Durable Object raid hub; local dev talks to the Node `server.ts` hub
+    // on the same origin. VITE_RAID_WS_URL overrides both.
+    const configuredUrl = import.meta.env.VITE_RAID_WS_URL as string | undefined;
+    const url =
+      configuredUrl ||
+      (isLocal
+        ? `${protocol}//${window.location.host}/ws`
+        : 'wss://signal-zero-raid.shreyansh-goyal-3245.workers.dev/ws');
 
     try {
       const ws = new WebSocket(url);
