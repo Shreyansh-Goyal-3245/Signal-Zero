@@ -364,7 +364,9 @@ async function startServer(): Promise<void> {
       role,
       timeRemaining: Math.max(0, Math.ceil(raid.timeRemaining)),
       attackerId: raid.attackerId,
-      attackerCallsign: raid.attackerCallsign,
+      // Stealth raid: the defender only ever sees the generic "PLAYER"
+      // contact, never the attacker's real callsign.
+      attackerCallsign: role === 'DEFENDER' ? 'PLAYER' : raid.attackerCallsign,
       defenderId: raid.defenderId,
       defenderCallsign: raid.defenderCallsign,
       attackerSub: {
@@ -397,7 +399,11 @@ async function startServer(): Promise<void> {
       projectiles: raid.projectiles,
       drones: raid.drones,
       pings: raid.pings,
-      events: raid.events.slice(0, 6),
+      events: raid.events.slice(0, 6).map((e) =>
+        role === 'DEFENDER'
+          ? e.split(raid.attackerCallsign).join('PLAYER').split(raid.defenderCallsign).join('YOU')
+          : e
+      ),
     };
   }
 
@@ -445,7 +451,8 @@ async function startServer(): Promise<void> {
           winnerRole,
           youWon: winnerRole === 'DEFENDER',
           salvageDelta: defenderDelta,
-          opponentCallsign: raid.attackerCallsign,
+          // Stealth raid: victim is never told who attacked them.
+          opponentCallsign: 'PLAYER',
           reason,
         },
       });
@@ -951,7 +958,7 @@ async function startServer(): Promise<void> {
           drones: [],
           pings: [],
           lureFields: [],
-          events: [`RAID INITIATED: ${station.callsign} -> ${target.callsign}`],
+          events: [],
         };
 
         raids.set(raidId, raid);
@@ -964,17 +971,10 @@ async function startServer(): Promise<void> {
           type: 'raid:started',
           state: buildRaidSnapshot(raid, 'ATTACKER'),
         });
+        // Stealth raid: the defender is silently put on defense duty —
+        // no incoming alert, no alarm, no accept step, no attacker identity.
         sendJson(target.ws, {
-          type: 'raid:incoming',
-          alert: {
-            raidId,
-            attackerCallsign: station.callsign,
-            attackerPower: computePowerRating(
-              station.upgrades,
-              station.unlockedTools,
-              station.unlockedSpecials
-            ),
-          },
+          type: 'raid:started',
           state: buildRaidSnapshot(raid, 'DEFENDER'),
         });
         broadcastAllRelevantPeers();
@@ -985,7 +985,8 @@ async function startServer(): Promise<void> {
         if (!station.activeRaidId) return;
         const raid = raids.get(station.activeRaidId);
         if (!raid || raid.defenderId !== station.stationId) return;
-        pushRaidEvent(raid, `${raid.defenderCallsign} MANNED BATTLE STATIONS!`);
+        // Legacy accept (pre-stealth clients): defender is auto-manned at
+        // launch now, so just resend state without any event/notification.
         sendJson(ws, { type: 'raid:state', state: buildRaidSnapshot(raid, 'DEFENDER') });
         return;
       }

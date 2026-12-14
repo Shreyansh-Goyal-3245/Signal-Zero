@@ -1097,7 +1097,11 @@ export class RadarRenderer {
     const sy = sub.y * radius;
     const isVisibleToDefender =
       raid.role === 'ATTACKER' || sub.revealedTimer > 0 || Math.hypot(sub.x, sub.y) < 0.35;
-    const subAlpha = isVisibleToDefender ? 1.0 : 0.24;
+    // Stealth: a raider the defender has not detected (not pinged/revealed
+    // and outside close base sensors) is not drawn at all — no ghost marker
+    // giving away their position. They can stay out at range and hide.
+    if (raid.role === 'DEFENDER' && !isVisibleToDefender) return;
+    const subAlpha = 1.0;
 
     ctx.save();
     ctx.globalAlpha = subAlpha;
@@ -1146,13 +1150,30 @@ export class RadarRenderer {
 
     ctx.save();
     ctx.globalAlpha = subAlpha;
+    // The victim only ever sees the generic "Player" contact (the server
+    // also masks the callsign); the attacker sees their own callsign.
+    const subName = raid.role === 'DEFENDER' ? 'Player' : raid.attackerCallsign;
     ctx.font = 'bold 10px "Share Tech Mono", monospace';
     ctx.fillStyle = raid.role === 'ATTACKER' ? UNKNOWN_COLOR : HOSTILE_CRIMSON;
     ctx.fillText(
-      `${raid.attackerCallsign} [${Math.ceil(sub.hp)}/${sub.maxHp}]${sub.revealedTimer > 0 ? ' · LOCKED' : ''}`,
+      `${subName} [${Math.ceil(sub.hp)}/${sub.maxHp}]${sub.revealedTimer > 0 ? ' · LOCKED' : ''}`,
       sx + 14,
-      sy - 8
+      sy - 10
     );
+    // Hull health bar (and shield bar when shielded) above the sub.
+    const barW = 42;
+    const hpRatio = sub.maxHp > 0 ? Math.max(0, Math.min(1, sub.hp / sub.maxHp)) : 0;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+    ctx.fillRect(sx - barW / 2, sy - 27, barW, 4);
+    ctx.fillStyle = raid.role === 'ATTACKER' ? UNKNOWN_COLOR : HOSTILE_CRIMSON;
+    ctx.fillRect(sx - barW / 2, sy - 27, barW * hpRatio, 4);
+    if (sub.maxShield > 0 && sub.shield > 0) {
+      const shieldRatio = Math.max(0, Math.min(1, sub.shield / sub.maxShield));
+      ctx.fillStyle = 'rgba(0, 0, 0, 0.55)';
+      ctx.fillRect(sx - barW / 2, sy - 22, barW, 2);
+      ctx.fillStyle = CYAN_PULSE;
+      ctx.fillRect(sx - barW / 2, sy - 22, barW * shieldRatio, 2);
+    }
     ctx.restore();
   }
 

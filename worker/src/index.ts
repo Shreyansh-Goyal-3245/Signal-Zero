@@ -410,7 +410,9 @@ export class RaidHub extends DurableObject<Env> {
       role,
       timeRemaining: Math.max(0, Math.ceil(raid.timeRemaining)),
       attackerId: raid.attackerId,
-      attackerCallsign: raid.attackerCallsign,
+      // Stealth raid: the defender only ever sees the generic "PLAYER"
+      // contact, never the attacker's real callsign.
+      attackerCallsign: role === 'DEFENDER' ? 'PLAYER' : raid.attackerCallsign,
       defenderId: raid.defenderId,
       defenderCallsign: raid.defenderCallsign,
       attackerSub: {
@@ -443,7 +445,11 @@ export class RaidHub extends DurableObject<Env> {
       projectiles: raid.projectiles,
       drones: raid.drones,
       pings: raid.pings,
-      events: raid.events.slice(0, 6),
+      events: raid.events.slice(0, 6).map((e) =>
+        role === 'DEFENDER'
+          ? e.split(raid.attackerCallsign).join('PLAYER').split(raid.defenderCallsign).join('YOU')
+          : e
+      ),
     };
   }
 
@@ -493,7 +499,8 @@ export class RaidHub extends DurableObject<Env> {
           winnerRole,
           youWon: winnerRole === 'DEFENDER',
           salvageDelta: defenderDelta,
-          opponentCallsign: raid.attackerCallsign,
+          // Stealth raid: victim is never told who attacked them.
+          opponentCallsign: 'PLAYER',
           reason,
         },
       });
@@ -998,7 +1005,7 @@ export class RaidHub extends DurableObject<Env> {
         drones: [],
         pings: [],
         lureFields: [],
-        events: [`RAID INITIATED: ${station.callsign} -> ${target.callsign}`],
+        events: [],
       };
 
       this.raids.set(raidId, raid);
@@ -1014,17 +1021,10 @@ export class RaidHub extends DurableObject<Env> {
         type: 'raid:started',
         state: this.buildRaidSnapshot(raid, 'ATTACKER'),
       });
+      // Stealth raid: the defender is silently put on defense duty —
+      // no incoming alert, no alarm, no accept step, no attacker identity.
       this.sendJson(target.ws, {
-        type: 'raid:incoming',
-        alert: {
-          raidId,
-          attackerCallsign: station.callsign,
-          attackerPower: computePowerRating(
-            station.upgrades,
-            station.unlockedTools,
-            station.unlockedSpecials
-          ),
-        },
+        type: 'raid:started',
         state: this.buildRaidSnapshot(raid, 'DEFENDER'),
       });
       this.broadcastAllRelevantPeers();
@@ -1035,7 +1035,8 @@ export class RaidHub extends DurableObject<Env> {
       if (!station.activeRaidId) return;
       const raid = this.raids.get(station.activeRaidId);
       if (!raid || raid.defenderId !== station.stationId) return;
-      this.pushRaidEvent(raid, `${raid.defenderCallsign} MANNED BATTLE STATIONS!`);
+      // Legacy accept (pre-stealth clients): defender is auto-manned at
+      // launch now, so just resend state without any event/notification.
       this.sendJson(ws, { type: 'raid:state', state: this.buildRaidSnapshot(raid, 'DEFENDER') });
       return;
     }

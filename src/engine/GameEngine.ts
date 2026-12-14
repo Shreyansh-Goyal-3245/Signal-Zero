@@ -253,14 +253,20 @@ export class GameEngine {
       },
       onRaidStarted: (state) => {
         this.sound.unlock();
-        this.sound.playAlarm(true);
+        // Stealth raid: the defender gets no alarm and no log line — they
+        // are put on defense duty without being told who (or that anyone)
+        // is attacking. Only the attacker gets the engagement feedback.
+        const isDefender = state.role === 'DEFENDER';
+        if (!isDefender) this.sound.playAlarm(true);
         this.preRaidPhase = this.phase === 'RAIDING' ? 'TITLE' : this.phase;
         this.prevRaidState = null;
         this.activeRaid = state;
         this.incomingRaidAlert = null;
         this.pendingIncomingRaidState = null;
         this.lastRaidOutcome = null;
-        this.pushLog(`WI-FI RAID ENGAGED VS ${state.defenderCallsign}`, 'warn');
+        if (!isDefender) {
+          this.pushLog(`WI-FI RAID ENGAGED VS ${state.defenderCallsign}`, 'warn');
+        }
         this.setPhase('RAIDING');
         this.emitSnapshot();
       },
