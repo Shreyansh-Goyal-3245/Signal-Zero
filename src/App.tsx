@@ -10,6 +10,7 @@ import {
   ShieldAlert,
   SlidersHorizontal,
   Swords,
+  User,
   Volume2,
   VolumeX,
   Wifi,
@@ -36,6 +37,7 @@ import {
   HUD_SEGMENTS,
 } from './ui/HUDManager';
 import { ArmoryModal, ArmoryPanel } from './ui/ArmoryModal';
+import { AccountModal } from './ui/AccountModal';
 import { BestiaryAndShiftsModal } from './ui/BestiaryAndShiftsModal';
 import { CutsceneOverlay } from './ui/CutsceneOverlay';
 import { ScenarioEditorModal } from './ui/ScenarioEditorModal';
@@ -152,6 +154,7 @@ export default function App() {
   const [scenarioEditorOpen, setScenarioEditorOpen] = useState(false);
   const [armoryOpen, setArmoryOpen] = useState(false);
   const [wifiRaidOpen, setWifiRaidOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [archiveTab, setArchiveTab] = useState<'BESTIARY' | 'SHIFTS' | null>(null);
 
   useEffect(() => {
@@ -613,6 +616,16 @@ export default function App() {
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   <button
                     type="button"
+                    data-testid="open-account"
+                    onClick={() => setAccountOpen(true)}
+                    className="crt-btn px-3 py-1.5 text-xs tracking-wider text-[#ffb000] whitespace-nowrap shrink-0 flex items-center gap-1.5"
+                  >
+                    <User className="w-3.5 h-3.5" />
+                    ACCOUNT
+                  </button>
+
+                  <button
+                    type="button"
                     data-testid="open-scenario-editor"
                     onClick={() => setScenarioEditorOpen(true)}
                     className="crt-btn px-3 py-1.5 text-xs tracking-wider text-[#00e5ff] whitespace-nowrap shrink-0 flex items-center gap-1.5"
@@ -639,6 +652,17 @@ export default function App() {
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       RESET CAREER
+                    </button>
+                  )}
+
+                  {snap?.pgReturnUrl && (
+                    <button
+                      type="button"
+                      onClick={() => engineRef.current?.returnToPlanetGames()}
+                      className="crt-btn px-3 py-1.5 text-xs tracking-wider text-[#00e5ff] whitespace-nowrap shrink-0 flex items-center gap-1.5"
+                    >
+                      <Wifi className="w-3.5 h-3.5" />
+                      RETURN TO PLANET GAMES
                     </button>
                   )}
                 </div>
@@ -858,10 +882,19 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => engineRef.current?.returnToTitle()}
-                  className="crt-btn py-2 px-4 text-xs tracking-widest text-[#76a68a] whitespace-nowrap"
+                  className="crt-btn py-2 px-4 text-xs tracking-wider text-[#76a68a] whitespace-nowrap"
                 >
                   RETURN TO TITLE
                 </button>
+                {snap?.pgReturnUrl && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.returnToPlanetGames()}
+                    className="crt-btn py-2 px-4 text-xs tracking-wider text-[#00e5ff] whitespace-nowrap"
+                  >
+                    RETURN TO PLANET GAMES
+                  </button>
+                )}
               </div>
               <div className="mt-3 text-[10px] tracking-wider text-[#76a68a]">
                 D-PAD / LS MOVE · A SELECT · B / MENU RESUME
@@ -951,6 +984,15 @@ export default function App() {
                 >
                   PLAY AGAIN
                 </button>
+                {snap?.pgReturnUrl && (
+                  <button
+                    type="button"
+                    onClick={() => engineRef.current?.returnToPlanetGames()}
+                    className="crt-btn px-4 py-2.5 text-xs tracking-wider text-[#00e5ff] whitespace-nowrap shrink-0"
+                  >
+                    RETURN TO PLANET GAMES
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -1405,6 +1447,23 @@ export default function App() {
           onSetSectorFreq={(freq) => engineRef.current?.setSectorFreq(freq)}
           onLaunchRaid={(targetId) => engineRef.current?.launchWifiRaid(targetId)}
           onClose={() => setWifiRaidOpen(false)}
+        />
+      )}
+
+      {/* ACCOUNT LINKING MODAL */}
+      {accountOpen && snap && (
+        <AccountModal
+          snap={snap}
+          onClose={() => setAccountOpen(false)}
+          onSignUp={(u, p, d, a) => engineRef.current?.accountSignUp(u, p, d, a) ?? Promise.resolve({ ok: false, error: 'Engine unavailable' })}
+          onSignIn={(u, p) => engineRef.current?.accountSignIn(u, p) ?? Promise.resolve({ ok: false, error: 'Engine unavailable', save: null })}
+          onLinkPlanet={(key, pw) => engineRef.current?.accountLinkPlanet(key, pw) ?? Promise.resolve({ ok: false, error: 'Engine unavailable' })}
+          onUnlinkPlanet={() => engineRef.current?.accountUnlinkPlanet() ?? Promise.resolve({ ok: false, error: 'Engine unavailable' })}
+          onUpdateProfile={(name, avatar) => engineRef.current?.accountUpdateProfile(name, avatar) ?? Promise.resolve({ ok: false, error: 'Engine unavailable' })}
+          onLogout={() => engineRef.current?.accountLogout() ?? Promise.resolve()}
+          onDelete={() => engineRef.current?.accountDelete() ?? Promise.resolve({ ok: false, error: 'Engine unavailable' })}
+          onUploadLocal={() => engineRef.current?.accountUploadLocal() ?? Promise.resolve({ ok: false })}
+          onPreviewPlanet={(key) => engineRef.current?.accountPreviewPlanet(key) ?? Promise.resolve({ ok: false })}
         />
       )}
 

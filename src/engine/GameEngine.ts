@@ -35,6 +35,8 @@ import type {
   CursorTelemetry,
   CustomScenarioConfig,
   CutsceneId,
+  AccountMode,
+  AccountProfile,
   EndRunSnapshot,
   EntityArchetype,
   EnvironmentalModifiers,
@@ -57,8 +59,11 @@ import type {
   TurretBeam,
   UpgradeId,
   UpgradeLevels,
+  PgLink,
   WifiPeerStation,
 } from '../types/game';
+import { accountService, mergeCareerSaves } from '../auth/AccountService';
+import { supabaseRpc } from '../auth/supabaseRpc';
 import { cycleWrappedIndex } from './gamepadMath';
 import { InputHandler } from './InputHandler';
 import {
@@ -119,6 +124,15 @@ export class GameEngine {
   private raidDefenses = 0;
   private bestiary: Record<string, BestiaryStats> = {};
   private hasSavedCareer = false;
+  // Planet Games integration (optional embedded deployment)
+  private pgUserId: string | null = null;
+  private pgDisplayName: string | null = null;
+  private pgAvatarUrl: string | null = null;
+  private pgReturnUrl: string | null = null;
+  private pgSessionToken: string | null = null;
+  private pgAutostart = false;
+  private accountUnsubscribe: (() => void) | null = null;
+  private remoteSaveTimer: number | null = null;
   private customShiftOverride: ShiftDefinition | null = null;
   private endlessMode = false;
   private endlessWave = 0;
@@ -235,6 +249,9 @@ export class GameEngine {
     }
 
     this.loadCareer();
+    this.parsePlanetGamesParams();
+    this.accountUnsubscribe = accountService.subscribe(() => this.emitSnapshot());
+    void accountService.init().then(() => this.syncAccountOnStartup());
     this.seedIdleDemoBlips();
 
     this.raidClient = new RaidClient({
@@ -402,7 +419,10 @@ export class GameEngine {
     });
     this.resizeObserver.observe(container);
 
-    if (typeof window !== 'undefined' && window.location.search.includes('autostart=1')) {
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.search.includes('autostart=1') || this.pgAutostart)
+    ) {
       this.beginShift(false);
     } else {
       this.setPhase('TITLE');
@@ -415,6 +435,14 @@ export class GameEngine {
     if (this.rafId !== null) {
       cancelAnimationFrame(this.rafId);
       this.rafId = null;
+    }
+    if (this.remoteSaveTimer !== null) {
+      window.clearTimeout(this.remoteSaveTimer);
+      this.remoteSaveTimer = null;
+    }
+    if (this.accountUnsubscribe) {
+      this.accountUnsubscribe();
+      this.accountUnsubscribe = null;
     }
     this.raidClient.dispose();
     this.sound.stopAmbient();
@@ -492,7 +520,32 @@ export class GameEngine {
       unlockedSpecials: this.unlockedSpecials,
       salvageCredits: this.salvageCredits,
       inWatch: this.phase === 'PLAYING',
+      pgUserId: this.pgUserId,
+      pgDisplayName: this.pgDisplayName,
+      pgAvatarUrl: this.pgAvatarUrl,
     });
+  }
+
+  private parsePlanetGamesParams(): void {
+    if (typeof window === 'undefined') return;
+    const params = new URLSearchParams(window.location.search);
+    const session = params.get('pg_session');
+    if (session) {
+      this.pgSessionToken = session;
+      // Expect a JSON payload: {"userId":"...","displayName":"...","avatarUrl":"..."}
+      try {
+        const decoded = JSON.parse(decodeURIComponent(session));
+        if (typeof decoded.userId === 'string') this.pgUserId = decoded.userId;
+        if (typeof decoded.displayName === 'string') this.pgDisplayName = decoded.displayName;
+        if (typeof decoded.avatarUrl === 'string') this.pgAvatarUrl = decoded.avatarUrl;
+      } catch {
+        // Opaque token: store as-is; Worker validates via JWKS.
+        this.pgUserId = session.slice(0, 64);
+      }
+    }
+    const returnUrl = params.get('pg_return_url');
+    if (returnUrl) this.pgReturnUrl = returnUrl;
+    if (params.get('pg_autostart') === '1') this.pgAutostart = true;
   }
 
   // ==============================
@@ -696,6 +749,22 @@ export class GameEngine {
     this.setPhase('TITLE');
     this.syncStationWithServer();
     this.emitSnapshot();
+  }
+
+  public returnToPlanetGames(): void {
+    this.sound.stopAmbient();
+    this.sound.playUiClick(0.85);
+    if (this.pgReturnUrl) {
+      window.location.href = this.pgReturnUrl;
+    } else if (window.parent && window.parent !== window) {
+      try {
+        window.parent.postMessage({ type: 'pg:return' }, '*');
+      } catch {
+        // Ignore postMessage failures
+      }
+    } else {
+      this.returnToTitle();
+    }
   }
 
   public setAbilityMode(mode: AbilityMode): void {
@@ -2472,32 +2541,116 @@ export class GameEngine {
     }
   }
 
+  private buildSavePayload(): CareerSaveData {
+    return {
+      callsign: this.callsign,
+      currentShiftIndex: this.currentShiftIndex,
+      highestShiftReached: this.highestShiftReached,
+      salvageCredits: this.salvageCredits,
+      hull: Math.round(this.hull),
+      upgrades: this.upgrades,
+      unlockedTools: this.unlockedTools,
+      unlockedSpecials: this.unlockedSpecials,
+      totalKills: this.totalKills,
+      totalFriendliesSpared: this.totalFriendliesSpared,
+      endlessBestWave: this.endlessBestWave,
+      endlessBestKills: this.endlessBestKills,
+      raidWins: this.raidWins,
+      raidDefenses: this.raidDefenses,
+      bestiary: this.bestiary,
+      muted: this.sound.isMuted(),
+      pgUserId: this.pgUserId ?? undefined,
+      pgDisplayName: this.pgDisplayName ?? undefined,
+      pgAvatarUrl: this.pgAvatarUrl ?? undefined,
+    };
+  }
+
   private saveCareer(): void {
     if (this.customShiftOverride) return;
     try {
-      const payload: CareerSaveData = {
-        callsign: this.callsign,
-        currentShiftIndex: this.currentShiftIndex,
-        highestShiftReached: this.highestShiftReached,
-        salvageCredits: this.salvageCredits,
-        hull: Math.round(this.hull),
-        upgrades: this.upgrades,
-        unlockedTools: this.unlockedTools,
-        unlockedSpecials: this.unlockedSpecials,
-        totalKills: this.totalKills,
-        totalFriendliesSpared: this.totalFriendliesSpared,
-        endlessBestWave: this.endlessBestWave,
-        endlessBestKills: this.endlessBestKills,
-        raidWins: this.raidWins,
-        raidDefenses: this.raidDefenses,
-        bestiary: this.bestiary,
-        muted: this.sound.isMuted(),
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.buildSavePayload()));
       this.hasSavedCareer = true;
     } catch {
       // Ignore storage quota errors
     }
+    if (accountService.getStatus().account !== null) {
+      if (this.remoteSaveTimer !== null) window.clearTimeout(this.remoteSaveTimer);
+      this.remoteSaveTimer = window.setTimeout(() => {
+        this.remoteSaveTimer = null;
+        void accountService.saveRemoteSave(this.buildSavePayload());
+      }, 2000);
+    }
+  }
+
+  private readLocalSaveRaw(): CareerSaveData | null {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      return JSON.parse(raw) as CareerSaveData;
+    } catch {
+      return null;
+    }
+  }
+
+  private applySavePayload(payload: Partial<CareerSaveData>): void {
+    if (typeof payload.callsign === 'string' && payload.callsign.trim()) {
+      this.callsign = payload.callsign.trim().slice(0, 16);
+    }
+    if (typeof payload.currentShiftIndex === 'number') {
+      this.currentShiftIndex = Math.max(
+        0,
+        Math.min(SHIFTS.length - 1, payload.currentShiftIndex)
+      );
+    }
+    if (typeof payload.highestShiftReached === 'number') {
+      this.highestShiftReached = payload.highestShiftReached;
+    }
+    if (typeof payload.salvageCredits === 'number') {
+      this.salvageCredits = Math.max(0, payload.salvageCredits);
+    }
+    if (payload.upgrades) {
+      this.upgrades = { ...DEFAULT_UPGRADES, ...payload.upgrades };
+    }
+    if (Array.isArray(payload.unlockedTools)) {
+      this.unlockedTools = Array.from(
+        new Set<AbilityMode>([...DEFAULT_UNLOCKED_TOOLS, ...payload.unlockedTools])
+      );
+    }
+    if (Array.isArray(payload.unlockedSpecials)) {
+      this.unlockedSpecials = Array.from(new Set<SpecialAbilityId>(payload.unlockedSpecials));
+    }
+    const stats = computeStationStats(this.upgrades);
+    if (typeof payload.hull === 'number') {
+      this.hull = Math.max(20, Math.min(stats.maxHull, payload.hull));
+      this.hullGhost = this.hull;
+    }
+    if (typeof payload.totalKills === 'number') this.totalKills = payload.totalKills;
+    if (typeof payload.totalFriendliesSpared === 'number') {
+      this.totalFriendliesSpared = payload.totalFriendliesSpared;
+    }
+    if (typeof payload.endlessBestWave === 'number') this.endlessBestWave = payload.endlessBestWave;
+    if (typeof payload.endlessBestKills === 'number') this.endlessBestKills = payload.endlessBestKills;
+    if (typeof payload.raidWins === 'number') this.raidWins = payload.raidWins;
+    if (typeof payload.raidDefenses === 'number') this.raidDefenses = payload.raidDefenses;
+    if (payload.bestiary && typeof payload.bestiary === 'object') {
+      this.bestiary = payload.bestiary as Record<string, BestiaryStats>;
+    }
+    if (typeof payload.pgUserId === 'string') this.pgUserId = payload.pgUserId;
+    if (typeof payload.pgDisplayName === 'string') this.pgDisplayName = payload.pgDisplayName;
+    if (typeof payload.pgAvatarUrl === 'string') this.pgAvatarUrl = payload.pgAvatarUrl;
+    if (typeof payload.muted === 'boolean') {
+      this.sound.setMuted(payload.muted);
+    }
+  }
+
+  private computeHasSavedCareer(): boolean {
+    return (
+      this.currentShiftIndex > 0 ||
+      this.salvageCredits > 0 ||
+      this.unlockedTools.length > 3 ||
+      this.unlockedSpecials.length > 0 ||
+      Object.values(this.upgrades).some((t) => t > 0)
+    );
   }
 
   private loadCareer(): void {
@@ -2505,59 +2658,154 @@ export class GameEngine {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return;
       const parsed = JSON.parse(raw) as Partial<CareerSaveData>;
-      if (typeof parsed.callsign === 'string' && parsed.callsign.trim()) {
-        this.callsign = parsed.callsign.trim().slice(0, 16);
-      }
-      if (typeof parsed.currentShiftIndex === 'number') {
-        this.currentShiftIndex = Math.max(
-          0,
-          Math.min(SHIFTS.length - 1, parsed.currentShiftIndex)
-        );
-      }
-      if (typeof parsed.highestShiftReached === 'number') {
-        this.highestShiftReached = parsed.highestShiftReached;
-      }
-      if (typeof parsed.salvageCredits === 'number') {
-        this.salvageCredits = Math.max(0, parsed.salvageCredits);
-      }
-      if (parsed.upgrades) {
-        this.upgrades = { ...DEFAULT_UPGRADES, ...parsed.upgrades };
-      }
-      if (Array.isArray(parsed.unlockedTools)) {
-        this.unlockedTools = Array.from(
-          new Set<AbilityMode>([...DEFAULT_UNLOCKED_TOOLS, ...parsed.unlockedTools])
-        );
-      }
-      if (Array.isArray(parsed.unlockedSpecials)) {
-        this.unlockedSpecials = Array.from(new Set<SpecialAbilityId>(parsed.unlockedSpecials));
-      }
-      const stats = computeStationStats(this.upgrades);
-      if (typeof parsed.hull === 'number') {
-        this.hull = Math.max(20, Math.min(stats.maxHull, parsed.hull));
-        this.hullGhost = this.hull;
-      }
-      if (typeof parsed.totalKills === 'number') this.totalKills = parsed.totalKills;
-      if (typeof parsed.totalFriendliesSpared === 'number') {
-        this.totalFriendliesSpared = parsed.totalFriendliesSpared;
-      }
-      if (typeof parsed.endlessBestWave === 'number') this.endlessBestWave = parsed.endlessBestWave;
-      if (typeof parsed.endlessBestKills === 'number') this.endlessBestKills = parsed.endlessBestKills;
-      if (typeof parsed.raidWins === 'number') this.raidWins = parsed.raidWins;
-      if (typeof parsed.raidDefenses === 'number') this.raidDefenses = parsed.raidDefenses;
-      if (parsed.bestiary && typeof parsed.bestiary === 'object') {
-        this.bestiary = parsed.bestiary as Record<string, BestiaryStats>;
-      }
-      if (typeof parsed.muted === 'boolean') {
-        this.sound.setMuted(parsed.muted);
-      }
-      this.hasSavedCareer =
-        this.currentShiftIndex > 0 ||
-        this.salvageCredits > 0 ||
-        this.unlockedTools.length > 3 ||
-        this.unlockedSpecials.length > 0 ||
-        Object.values(this.upgrades).some((t) => t > 0);
+      this.applySavePayload(parsed);
+      this.hasSavedCareer = this.computeHasSavedCareer();
     } catch {
       // Ignore corrupt save data
+    }
+  }
+
+  private syncPgIdentityFromLink(): void {
+    const link = accountService.getStatus().pgLink;
+    if (link) {
+      this.pgUserId = link.pgUsernameKey;
+      this.pgDisplayName = link.pgDisplayName;
+      this.pgAvatarUrl = link.pgAvatar;
+    } else if (!this.pgSessionToken) {
+      this.pgUserId = null;
+      this.pgDisplayName = null;
+      this.pgAvatarUrl = null;
+    }
+  }
+
+  private async syncAccountOnStartup(): Promise<void> {
+    const status = accountService.getStatus();
+    if (!status.account) {
+      this.syncPgIdentityFromLink();
+      this.emitSnapshot();
+      return;
+    }
+    const remote = await accountService.loadRemoteSave();
+    const local = this.readLocalSaveRaw();
+    const merged = mergeCareerSaves(local, remote);
+    if (merged) {
+      this.applySavePayload(merged);
+      this.saveCareer();
+      if (!remote) {
+        void accountService.saveRemoteSave(merged);
+      }
+    }
+    this.syncPgIdentityFromLink();
+    this.emitSnapshot();
+  }
+
+  public async accountSignUp(
+    username: string,
+    password: string,
+    displayName?: string,
+    avatar?: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const res = await accountService.signUp(username, password, displayName, avatar);
+    if (res.ok) {
+      const local = this.readLocalSaveRaw();
+      if (local) await accountService.saveRemoteSave(local);
+      this.syncPgIdentityFromLink();
+      this.emitSnapshot();
+    }
+    return res;
+  }
+
+  public async accountSignIn(
+    username: string,
+    password: string
+  ): Promise<{ ok: boolean; error?: string; save?: CareerSaveData | null }> {
+    const res = await accountService.signIn(username, password);
+    if (res.ok) {
+      const local = this.readLocalSaveRaw();
+      const merged = mergeCareerSaves(local, res.save ?? null);
+      if (merged) {
+        this.applySavePayload(merged);
+        this.saveCareer();
+      }
+      this.syncPgIdentityFromLink();
+      this.emitSnapshot();
+    }
+    return res;
+  }
+
+  public async accountLinkPlanet(
+    pgUsernameKey: string,
+    pgPassword?: string
+  ): Promise<{ ok: boolean; error?: string; pgLink?: PgLink | null }> {
+    const res = await accountService.linkPlanet(pgUsernameKey, pgPassword);
+    if (res.ok) this.syncPgIdentityFromLink();
+    this.emitSnapshot();
+    return res;
+  }
+
+  public async accountUnlinkPlanet(): Promise<{ ok: boolean; error?: string }> {
+    const res = await accountService.unlinkPlanet();
+    if (res.ok) this.syncPgIdentityFromLink();
+    this.emitSnapshot();
+    return res;
+  }
+
+  public async accountUpdateProfile(
+    displayName: string,
+    avatar: string
+  ): Promise<{ ok: boolean; error?: string }> {
+    const res = await accountService.updateProfile(displayName, avatar);
+    if (res.ok) this.syncPgIdentityFromLink();
+    this.emitSnapshot();
+    return res;
+  }
+
+  public async accountLogout(): Promise<void> {
+    await accountService.logout();
+    this.syncPgIdentityFromLink();
+    this.emitSnapshot();
+  }
+
+  public async accountDelete(): Promise<{ ok: boolean; error?: string }> {
+    const res = await accountService.deleteAccount();
+    if (res.ok) {
+      this.syncPgIdentityFromLink();
+      this.emitSnapshot();
+    }
+    return res;
+  }
+
+  public async accountUploadLocal(): Promise<{ ok: boolean }> {
+    const ok = await accountService.saveRemoteSave(this.buildSavePayload());
+    return { ok };
+  }
+
+  public async accountPreviewPlanet(
+    pgUsernameKey: string
+  ): Promise<{
+    ok: boolean;
+    pg?: { pgUsernameKey: string; pgUsername: string; pgDisplayName: string; pgAvatar: string; role: string };
+    error?: string;
+  }> {
+    try {
+      const res = (await supabaseRpc<any>('signal_zero_pg_preview', {
+        p_pg_username_key: pgUsernameKey,
+      })) as any;
+      if (!res || typeof res.pg_username_key !== 'string') {
+        return { ok: false, error: 'Planet Games account not found' };
+      }
+      return {
+        ok: true,
+        pg: {
+          pgUsernameKey: res.pg_username_key,
+          pgUsername: res.pg_username ?? '',
+          pgDisplayName: res.pg_display_name ?? res.pg_username ?? '',
+          pgAvatar: res.pg_avatar ?? '',
+          role: res.role ?? 'user',
+        },
+      };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message : String(e) };
     }
   }
 
@@ -2677,6 +2925,15 @@ export class GameEngine {
       activeRaid: this.activeRaid,
       incomingRaidAlert: this.incomingRaidAlert,
       lastRaidOutcome: this.lastRaidOutcome,
+      pgUserId: this.pgUserId,
+      pgDisplayName: this.pgDisplayName,
+      pgAvatarUrl: this.pgAvatarUrl,
+      pgReturnUrl: this.pgReturnUrl,
+      pgSessionToken: this.pgSessionToken,
+      accountMode: accountService.getStatus().mode,
+      account: accountService.getStatus().account,
+      pgLink: accountService.getStatus().pgLink,
+      accountConfigured: accountService.getStatus().configured,
     };
   }
 

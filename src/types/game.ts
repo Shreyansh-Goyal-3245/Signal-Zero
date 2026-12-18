@@ -409,6 +409,26 @@ export interface CareerSaveData {
   raidDefenses?: number;
   bestiary?: Partial<Record<EntityArchetype | BossId, BestiaryStats>>;
   muted: boolean;
+  pgUserId?: string | null;
+  pgDisplayName?: string | null;
+  pgAvatarUrl?: string | null;
+}
+
+export type AccountMode = 'local' | 'independent' | 'planet';
+
+export interface AccountProfile {
+  id: string;
+  username: string;
+  displayName: string;
+  avatar: string;
+}
+
+export interface PgLink {
+  pgUsernameKey: string;
+  pgUsername: string;
+  pgDisplayName: string;
+  pgAvatar: string;
+  verified: boolean;
 }
 
 export interface EndRunSnapshot {
@@ -459,6 +479,7 @@ export type PeerStatus = 'IDLE' | 'IN_WATCH' | 'RAIDING' | 'UNDER_ATTACK';
 export interface WifiPeerStation {
   stationId: string;
   callsign: string;
+  pgDisplayName: string | null;
   powerRating: number;
   hull: number;
   maxHull: number;
@@ -626,4 +647,15 @@ export interface HUDStateSnapshot {
   activeRaid: RaidStateSnapshot | null;
   incomingRaidAlert: IncomingRaidAlert | null;
   lastRaidOutcome: RaidOutcomeReport | null;
+  // Planet Games integration (optional, embedded deployment)
+  pgUserId: string | null;
+  pgDisplayName: string | null;
+  pgAvatarUrl: string | null;
+  pgReturnUrl: string | null;
+  pgSessionToken: string | null;
+  // Planet Games / Signal Zero account integration
+  accountMode: AccountMode;
+  account: AccountProfile | null;
+  pgLink: PgLink | null;
+  accountConfigured: boolean;
 }

@@ -82,6 +82,9 @@ interface ConnectedStation {
   lastSeenAt: number;
   msgWindowStart: number;
   msgCount: number;
+  pgUserId: string | null;
+  pgDisplayName: string | null;
+  pgAvatarUrl: string | null;
 }
 
 type StationRecord = Omit<ConnectedStation, 'ws'>;
@@ -371,9 +374,21 @@ export class RaidHub extends DurableObject<Env> {
       if (!sameWifi && !sameFreq) continue;
 
       const stats = computeStats(other.upgrades);
+      const activeRaid = other.activeRaidId
+        ? this.raids.get(other.activeRaidId)
+        : undefined;
+      // Stealth: never reveal a raid participant's Planet Games identity to
+      // a peer that is a party to their active raid.
+      const pgDisplayName =
+        activeRaid &&
+        (activeRaid.attackerId === target.stationId ||
+          activeRaid.defenderId === target.stationId)
+          ? null
+          : other.pgDisplayName;
       peers.push({
         stationId: other.stationId,
         callsign: other.callsign,
+        pgDisplayName,
         powerRating: computePowerRating(
           other.upgrades,
           other.unlockedTools,
@@ -869,6 +884,9 @@ export class RaidHub extends DurableObject<Env> {
       lastSeenAt: Date.now(),
       msgWindowStart: Date.now(),
       msgCount: 0,
+      pgUserId: null,
+      pgDisplayName: null,
+      pgAvatarUrl: null,
     };
     this.stations.set(stationId, station);
     this.wsToStationId.set(server, stationId);
@@ -917,6 +935,12 @@ export class RaidHub extends DurableObject<Env> {
       station.unlockedTools = sanitizeTools(msg.unlockedTools);
       station.unlockedSpecials = sanitizeSpecials(msg.unlockedSpecials);
       station.salvageCredits = Math.max(0, Math.round(Number(msg.salvageCredits) || 0));
+      station.pgUserId =
+        typeof msg.pgUserId === 'string' ? msg.pgUserId : station.pgUserId ?? null;
+      station.pgDisplayName =
+        typeof msg.pgDisplayName === 'string' ? msg.pgDisplayName : station.pgDisplayName ?? null;
+      station.pgAvatarUrl =
+        typeof msg.pgAvatarUrl === 'string' ? msg.pgAvatarUrl : station.pgAvatarUrl ?? null;
       if (!station.activeRaidId) {
         station.status = msg.inWatch ? 'IN_WATCH' : 'IDLE';
       }

@@ -50,8 +50,17 @@ export class RaidClient {
     unlockedSpecials: SpecialAbilityId[];
     salvageCredits: number;
     inWatch: boolean;
+    pgUserId?: string | null;
+    pgDisplayName?: string | null;
+    pgAvatarUrl?: string | null;
   }): void {
-    this.lastSyncPayload = { type: 'station:sync', ...payload };
+    this.lastSyncPayload = {
+      type: 'station:sync',
+      ...payload,
+      pgUserId: payload.pgUserId ?? null,
+      pgDisplayName: payload.pgDisplayName ?? null,
+      pgAvatarUrl: payload.pgAvatarUrl ?? null,
+    };
     this.send(this.lastSyncPayload);
   }
 

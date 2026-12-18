@@ -171,8 +171,11 @@ export function WifiRaidModal({
                     <div className="space-y-1 min-w-0">
                       <div className="flex flex-wrap items-center gap-2 text-sm">
                         <span className="font-bold tracking-wider text-[#33ff88]">
-                          {peer.callsign}
+                          {peer.pgDisplayName || peer.callsign}
                         </span>
+                        {peer.pgDisplayName && peer.pgDisplayName !== peer.callsign && (
+                          <span className="text-xs text-[#9ac2aa] tabular-nums">{peer.callsign}</span>
+                        )}
                         <span aria-hidden="true" className="text-[#5d856d]">·</span>
                         <span className="text-xs text-[#00e5ff]">
                           {peer.sameWifi ? 'Same Wi-Fi' : 'Freq Link'}
